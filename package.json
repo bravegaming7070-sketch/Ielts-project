@@ -1,0 +1,38 @@
+{
+  "name": "lexiband-ielts-platform",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:client": "vite",
+    "server": "node backend/src/server.mjs",
+    "worker": "node backend/src/workers/aiEvaluationWorker.mjs",
+    "seed": "node backend/src/seed/seedDatabase.mjs",
+    "seed:admin": "node backend/src/seed/seedAdmin.mjs",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@google/genai": "^3.11.0",
+    "bullmq": "^6.7.15",
+    "dotenv": "^18.0.10",
+    "ioredis": "^6.2.0",
+    "lucide-react": "^0.511.0",
+    "mongoose": "^9.13.6",
+    "nodemailer": "^10.6.7",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7.6.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.71.1"
+  }
+}

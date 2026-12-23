@@ -1,0 +1,152 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import mongoose from 'mongoose';
+import { Worker } from 'bullmq';
+import {
+  connectDatabase,
+  ensureDatabaseReady,
+  isDatabaseConnected,
+} from '../config/database.mjs';
+import { SERVER_CONFIG } from '../config/envConfig.mjs';
+import {
+  buildRedisOptions,
+  createThrottledRedisLogger,
+  probeRedisConnection,
+} from '../config/redisConfig.mjs';
+import { TestAttemptModel } from '../models/db/TestAttemptModel.mjs';
+import { sanitizeEvaluationEnvelope } from '../services/evaluationQueueService.mjs';
+import { runIeltsEvaluation } from '../services/geminiEvaluatorService.mjs';
+
+export function startEvaluationWorker() {
+  const worker = new Worker(
+    SERVER_CONFIG.queue.name,
+    async (job) => {
+      const { module, action = 'evaluate', payload, ownerEmail, attemptId } = job.data || {};
+      await job.updateProgress(25);
+
+      const controller = new AbortController();
+      const timeoutMs = Math.max(25000, SERVER_CONFIG.server.requestTimeoutMs);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const rawResult = await runIeltsEvaluation({
+          module,
+          action,
+          payload,
+          abortSignal: controller.signal,
+        });
+
+        if (rawResult.status === 'error') {
+          throw new Error(rawResult.message || 'AI evaluation failed');
+        }
+
+        const sanitized = sanitizeEvaluationEnvelope(rawResult);
+        await job.updateProgress(90);
+
+        if (sanitized.status === 'ok' && attemptId && ownerEmail && (await ensureDatabaseReady())) {
+          const updateSet = { aiEvaluation: sanitized.evaluation };
+          const evaluatedBand = Number(sanitized.evaluation?.overallBand);
+          if (
+            (module === 'writing' || module === 'speaking') &&
+            action === 'evaluate' &&
+            Number.isFinite(evaluatedBand) &&
+            evaluatedBand > 0
+          ) {
+            updateSet.bandScore = Math.round(evaluatedBand * 2) / 2;
+          }
+          await TestAttemptModel.findOneAndUpdate(
+            { attemptId: String(attemptId), learnerEmail: String(ownerEmail).toLowerCase() },
+            { $set: updateSet },
+          );
+        }
+
+        await job.updateProgress(100);
+        return sanitized;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    {
+      connection: buildRedisOptions(),
+      concurrency: SERVER_CONFIG.queue.concurrency,
+      limiter: {
+        max: SERVER_CONFIG.queue.rateMax,
+        duration: SERVER_CONFIG.queue.rateDurationMs,
+      },
+    },
+  );
+
+  const workerLogger = createThrottledRedisLogger('[LexiBand AI Worker Error]');
+
+  worker.on('ready', () => {
+    workerLogger.reset();
+  });
+
+  worker.on('completed', (job) => {
+    console.log(`[LexiBand AI Worker] Completed job ${job.id} (${job.name})`);
+  });
+
+  worker.on('failed', (job, err) => {
+    console.warn(
+      `[LexiBand AI Worker] Failed job ${job?.id ?? 'unknown'} (attempt ${job?.attemptsMade ?? 0}):`,
+      err instanceof Error ? err.message : String(err),
+    );
+  });
+
+  worker.on('error', (err) => {
+    workerLogger.warn(err);
+  });
+
+  return worker;
+}
+
+// Standalone worker CLI execution: `npm run worker`
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await connectDatabase();
+
+  let worker = null;
+  let retryTimer = null;
+  let shuttingDown = false;
+  let loggedOfflineNotice = false;
+
+  const attachWorkerWhenReady = async () => {
+    if (shuttingDown || worker) return;
+    const probe = await probeRedisConnection(2000);
+    if (shuttingDown) return;
+    if (!probe.ok) {
+      if (!loggedOfflineNotice) {
+        loggedOfflineNotice = true;
+        console.warn(
+          `[LexiBand AI Worker] Redis is offline at ${SERVER_CONFIG.redis.url} (${probe.error}). Start Docker Desktop / "docker start lexiband-redis" — waiting for Redis...`,
+        );
+      }
+      if (!shuttingDown) {
+        retryTimer = setTimeout(() => {
+          void attachWorkerWhenReady();
+        }, 5000);
+      }
+      return;
+    }
+
+    worker = startEvaluationWorker();
+    console.log(
+      `[LexiBand AI Worker] Listening on Redis queue "${SERVER_CONFIG.queue.name}" | concurrency=${SERVER_CONFIG.queue.concurrency} | rate=${SERVER_CONFIG.queue.rateMax}/${SERVER_CONFIG.queue.rateDurationMs}ms | attempts=${SERVER_CONFIG.queue.maxAttempts}`,
+    );
+  };
+
+  await attachWorkerWhenReady();
+
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (worker) await worker.close();
+    if (isDatabaseConnected()) await mongoose.disconnect();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

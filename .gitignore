@@ -1,0 +1,19 @@
+# Environment variables & API secrets (NEVER commit .env)
+.env
+.env.*
+!.env.example
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Logs & cache
+logs/
+*.log
+npm-debug.log*
+.vite/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
