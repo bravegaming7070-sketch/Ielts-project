@@ -47,7 +47,7 @@ function toQuestionDraft(q: QuestionItem): QuestionDraft {
   };
 }
 
-function toQuestionItem(draft: QuestionDraft, fallbackId: number): QuestionItem {
+function toQuestionItem(draft: QuestionDraft, sequentialId: number): QuestionItem {
   const options = draft.optionsText
     .split('\n')
     .map((o) => o.trim())
@@ -58,7 +58,7 @@ function toQuestionItem(draft: QuestionDraft, fallbackId: number): QuestionItem 
     .filter(Boolean);
 
   return {
-    id: draft.id || fallbackId,
+    id: sequentialId,
     kind: draft.kind,
     prompt: draft.prompt.trim(),
     ...(options.length > 0 ? { options } : {}),
@@ -216,7 +216,6 @@ const QuestionBuilderSection: React.FC<{
 export const AdminModuleModal: React.FC = () => {
   const {
     isAdmin,
-    authToken,
     moduleEditor,
     closeModuleEditor,
     createModuleItem,
@@ -360,13 +359,13 @@ export const AdminModuleModal: React.FC = () => {
   const handlePdfSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !authToken) return;
+    if (!file || !isAdmin) return;
 
     setPdfExtracting(true);
     setPdfBanner(null);
     setErrorMsg(null);
 
-    const res = await extractModuleFromPdfApi(authToken, skill, file, pdfHint.trim());
+    const res = await extractModuleFromPdfApi(skill, file, pdfHint.trim());
     setPdfExtracting(false);
 
     if (res.status === 'ok' && res.extracted) {

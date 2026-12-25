@@ -14,17 +14,14 @@ import { useApp } from '../../controllers/AppController';
 import { AiDiagnosticPanel } from '../components/AiDiagnosticPanel';
 import { ExamSessionTopBar } from '../components/ExamSessionTopBar';
 import { TestCommentsSection } from '../components/TestCommentsSection';
-import type { AiEvaluationEnvelope, ObjectiveAiDiagnostic, QuestionItem } from '../../models/ielts.types';
+import type { AiEvaluationEnvelope, ObjectiveAiDiagnostic } from '../../models/ielts.types';
 import { evaluateWithAi, type QueueProgressUpdate } from '../../controllers/evaluationApiClient';
-import { scalePartialScoreToBand } from '../../models/bandScoringModel';
-
-function isAnswerCorrect(item: QuestionItem, userRaw: string | undefined): boolean {
-  if (!userRaw) return false;
-  const normalized = userRaw.trim().toLowerCase();
-  if (!normalized) return false;
-  const expected = Array.isArray(item.answer) ? item.answer : [item.answer];
-  return expected.some((ans) => ans.trim().toLowerCase() === normalized);
-}
+import {
+  formatOptionLabel,
+  getOptionValue,
+  isAnswerCorrect,
+  scalePartialScoreToBand,
+} from '../../models/bandScoringModel';
 
 export const ListeningTestPage: React.FC = () => {
   const { testId } = useParams<{ testId: string }>();
@@ -42,9 +39,11 @@ export const ListeningTestPage: React.FC = () => {
   const [partIdx, setPartIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [isPracticeRetake, setIsPracticeRetake] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiQueueState, setAiQueueState] = useState<QueueProgressUpdate | null>(null);
   const [aiResult, setAiResult] = useState<AiEvaluationEnvelope<ObjectiveAiDiagnostic> | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentLineIdx, setCurrentLineIdx] = useState(-1);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -69,8 +68,10 @@ export const ListeningTestPage: React.FC = () => {
     setPartIdx(0);
     setAnswers({});
     setSubmitted(false);
+    setIsPracticeRetake(false);
     setAiLoading(false);
     setAiResult(null);
+    setSaveError(null);
     setElapsedSeconds(0);
     stopSpeech();
   }, [test.id]);
@@ -127,6 +128,13 @@ export const ListeningTestPage: React.FC = () => {
   const bandScore = scalePartialScoreToBand(correctCount, allQuestions.length, 'listening');
 
   const handleSubmit = async () => {
+    if (isPracticeRetake) {
+      stopSpeech();
+      setSaveError(null);
+      setSubmitted(true);
+      return;
+    }
+
     if (!isAuthenticated) {
       openAuthModal(
         'register',
@@ -145,11 +153,16 @@ export const ListeningTestPage: React.FC = () => {
       bandScore,
     });
 
-    if (!saved.ok && saved.limitReached) {
-      openLimitReachedNotice(saved.message);
+    if (!saved.ok) {
+      if (saved.limitReached) {
+        openLimitReachedNotice(saved.message);
+      } else {
+        setSaveError(saved.message || 'Could not save your Listening attempt right now. Please try again.');
+      }
       return;
     }
 
+    setSaveError(null);
     setSubmitted(true);
     setAiLoading(true);
     setAiQueueState(null);
@@ -285,6 +298,23 @@ export const ListeningTestPage: React.FC = () => {
           )}
         </div>
 
+        {saveError && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: 14,
+              padding: '10px 14px',
+              borderRadius: 12,
+              background: 'var(--lb-red-wash)',
+              color: 'var(--lb-red-accent)',
+              fontSize: '0.86rem',
+              fontWeight: 600,
+            }}
+          >
+            {saveError}
+          </div>
+        )}
+
         {submitted && (
           <>
             <div
@@ -308,6 +338,11 @@ export const ListeningTestPage: React.FC = () => {
                 <div style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--lb-ink)' }}>
                   {correctCount} / {allQuestions.length} Correct · Band {bandScore.toFixed(1)}
                 </div>
+                {isPracticeRetake && (
+                  <div style={{ fontSize: '0.82rem', color: 'var(--lb-muted)' }}>
+                    Practice retake — not saved or counted toward quota.
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -315,11 +350,13 @@ export const ListeningTestPage: React.FC = () => {
                 onClick={() => {
                   setAnswers({});
                   setSubmitted(false);
+                  setIsPracticeRetake(true);
                   setAiResult(null);
+                  setSaveError(null);
                   setElapsedSeconds(0);
                 }}
               >
-                <RotateCcw size={15} /> Retake Test
+                <RotateCcw size={15} /> Practice Again (not saved)
               </button>
             </div>
             <AiDiagnosticPanel
@@ -354,8 +391,9 @@ export const ListeningTestPage: React.FC = () => {
                         <div style={{ display: 'grid', gap: 8 }}>
                           {item.options.map((opt, idx) => {
                             const letter = String.fromCharCode(65 + idx);
-                            const selected = userVal === letter;
-                            const isKey = item.answer === letter;
+                            const optValue = getOptionValue(item, opt, idx);
+                            const selected = userVal === optValue;
+                            const isKey = isAnswerCorrect(item, optValue);
                             let cls = 'lb-q-option';
                             if (submitted) {
                               if (isKey) cls += ' correct';
@@ -368,11 +406,11 @@ export const ListeningTestPage: React.FC = () => {
                                   name={`lq-${item.id}`}
                                   disabled={submitted}
                                   checked={selected}
-                                  onChange={() => setAnswers((p) => ({ ...p, [item.id]: letter }))}
+                                  onChange={() => setAnswers((p) => ({ ...p, [item.id]: optValue }))}
                                   style={{ display: 'none' }}
                                 />
                                 <span className="lb-letter-pill">{letter}</span>
-                                <span>{opt.replace(/^[A-C]\)\s*/, '')}</span>
+                                <span>{formatOptionLabel(item.kind, opt)}</span>
                               </label>
                             );
                           })}

@@ -4,7 +4,6 @@ import mongoose from 'mongoose';
 import { Worker } from 'bullmq';
 import {
   connectDatabase,
-  ensureDatabaseReady,
   isDatabaseConnected,
 } from '../config/database.mjs';
 import { SERVER_CONFIG } from '../config/envConfig.mjs';
@@ -13,9 +12,12 @@ import {
   createThrottledRedisLogger,
   probeRedisConnection,
 } from '../config/redisConfig.mjs';
-import { TestAttemptModel } from '../models/db/TestAttemptModel.mjs';
-import { sanitizeEvaluationEnvelope } from '../services/evaluationQueueService.mjs';
+import {
+  persistEvaluatedAttempt,
+  sanitizeEvaluationEnvelope,
+} from '../services/evaluationQueueService.mjs';
 import { runIeltsEvaluation } from '../services/geminiEvaluatorService.mjs';
+import { releaseSubmissionSlot } from '../services/submissionQuotaService.mjs';
 
 export function startEvaluationWorker() {
   const worker = new Worker(
@@ -43,21 +45,16 @@ export function startEvaluationWorker() {
         const sanitized = sanitizeEvaluationEnvelope(rawResult);
         await job.updateProgress(90);
 
-        if (sanitized.status === 'ok' && attemptId && ownerEmail && (await ensureDatabaseReady())) {
-          const updateSet = { aiEvaluation: sanitized.evaluation };
-          const evaluatedBand = Number(sanitized.evaluation?.overallBand);
-          if (
-            (module === 'writing' || module === 'speaking') &&
-            action === 'evaluate' &&
-            Number.isFinite(evaluatedBand) &&
-            evaluatedBand > 0
-          ) {
-            updateSet.bandScore = Math.round(evaluatedBand * 2) / 2;
-          }
-          await TestAttemptModel.findOneAndUpdate(
-            { attemptId: String(attemptId), learnerEmail: String(ownerEmail).toLowerCase() },
-            { $set: updateSet },
-          );
+        if (sanitized.status === 'ok' && attemptId && ownerEmail) {
+          await persistEvaluatedAttempt({
+            ownerEmail,
+            attemptId,
+            module,
+            action,
+            testId: job.data?.testId,
+            title: payload?.testTitle || payload?.title || payload?.topic || job.data?.testId,
+            evaluation: sanitized.evaluation,
+          });
         }
 
         await job.updateProgress(100);
@@ -91,6 +88,20 @@ export function startEvaluationWorker() {
       `[LexiBand AI Worker] Failed job ${job?.id ?? 'unknown'} (attempt ${job?.attemptsMade ?? 0}):`,
       err instanceof Error ? err.message : String(err),
     );
+    const maxAttempts = job?.opts?.attempts ?? 1;
+    if (job?.data?.quotaClaimedByJob && (job.attemptsMade || 0) >= maxAttempts) {
+      void releaseSubmissionSlot({
+        learnerEmail: job.data.ownerEmail,
+        skill: job.data.module,
+        testId: job.data.testId,
+        attemptId: job.data.attemptId,
+      }).catch((releaseErr) => {
+        console.warn(
+          '[LexiBand AI Worker] Failed to release quota slot:',
+          releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+        );
+      });
+    }
   });
 
   worker.on('error', (err) => {

@@ -32,7 +32,7 @@ Full-stack computer-based IELTS preparation and practice platform featuring four
   - Graceful synchronous fallback when Redis is offline
 - **Auth & Security**
   - DB-backed JWT access/refresh token pairs with SHA-256 hashed digests stored in MongoDB (`Session` collection) and automatic 5-minute rolling rotation
-  - Dual transport via `HttpOnly; SameSite=Lax` cookies and `Authorization: Bearer` / `X-Refresh-Token` headers
+  - Frontend uses `HttpOnly; SameSite=Lax` cookies (`credentials: 'include'`); backend also accepts `Authorization: Bearer` / `X-Refresh-Token` headers for non-browser API clients
   - Password hashing with `crypto.scryptSync` + timing-safe verification
   - Per-IP sliding-window rate limiting, MongoDB operator-injection / prototype-pollution key rejection, and AES-256-GCM encryption for stored SMTP passwords
   - Per-account submission quota enforcement (`FREE_SUBMISSIONS_PER_TEST`)
@@ -110,7 +110,7 @@ Ielts-project/
 │   │       ├── TestAttemptModel.mjs
 │   │       └── TestCommentModel.mjs
 │   ├── services/
-│   │   ├── evaluationQueueService.mjs  # BullMQ queue/events, dedup window, HMAC job tokens
+│   │   ├── evaluationQueueService.mjs  # BullMQ queue/events, dedup window, server evaluation persistence
 │   │   ├── geminiEvaluatorService.mjs  # Gemini Interactions API client, fallback & JSON repair
 │   │   └── submissionQuotaService.mjs  # Atomic per-test free submission quota claims
 │   ├── workers/
@@ -287,10 +287,7 @@ Defined under `backend/src/models/db/`:
 
 ## Known Limitations & Security Notes
 
-- **Secrets configuration**: Always set `AUTH_SECRET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_SEED_EMAIL`, and `ADMIN_SEED_PASSWORD` explicitly in `.env`. `backend/src/config/envConfig.mjs` currently contains hardcoded fallback admin seed values and generates ephemeral random JWT secrets when unset (which invalidates tokens across restarts).
-- **SMTP schema mismatch**: `SmtpConfigModel` defines `configKey`, while `adminSmtpController.mjs` queries/updates using `key: 'primary'`; align these field names before relying on DB-persisted SMTP configs.
+- **Secrets configuration**: Always set `AUTH_SECRET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_SEED_EMAIL`, and `ADMIN_SEED_PASSWORD` explicitly in `.env`. In `production` (`NODE_ENV=production`), startup fails if `AUTH_SECRET` is unset; in development, an ephemeral dev secret is generated and shared for JWT signing (tokens invalidate on restart). `npm run seed:admin` requires `ADMIN_SEED_EMAIL` and `ADMIN_SEED_PASSWORD`.
 - **No automated test suite or linter**: The repository currently has no unit/integration tests, ESLint/Prettier config, or CI pipeline. Run `npm run build` to verify frontend TypeScript compilation and Vite bundling.
-- **Local-only Pro toggle**: The UI Pro toggle (`AppController.togglePro`) sends `isPro` to `PUT /api/learner`, which the backend intentionally ignores for security—so Pro status changes do not persist in MongoDB.
-- **Flashcard metadata fields**: `workspaceController.mjs` sanitizes `bandLevel`, `partOfSpeech`, and `sourcePassage` on cards, though `FlashcardDeckModel`'s subdocument schema omits those fields (Mongoose drops them).
 - **Production cookie flag**: Set `NODE_ENV=production` when serving over HTTPS so auth cookies include the `Secure` attribute.
 - **Rate limiter scope**: `consumeRateLimit` uses an in-memory `Map`, which only enforces limits per single Node process.

@@ -107,3 +107,36 @@ export async function claimSubmissionSlot({ learnerEmail, skill, testId, attempt
     limit: maxFree,
   };
 }
+
+/**
+ * Releases a previously claimed submission slot when evaluation fails terminally,
+ * so transient outages or rate limits never consume a user's free attempt.
+ */
+export async function releaseSubmissionSlot({ learnerEmail, skill, testId, attemptId }) {
+  const normalizedSkill = String(skill || '').trim().toLowerCase();
+  const normalizedEmail = String(learnerEmail || '').trim().toLowerCase();
+  const cleanTestId = String(testId || '').trim();
+  const cleanAttemptId = String(attemptId || '').trim();
+
+  if (!QUOTA_SKILLS.has(normalizedSkill) || !cleanTestId || !normalizedEmail || !cleanAttemptId) {
+    return false;
+  }
+  if (!isDatabaseConnected()) return false;
+
+  const updated = await SubmissionUsageModel.findOneAndUpdate(
+    {
+      learnerEmail: normalizedEmail,
+      skill: normalizedSkill,
+      testId: cleanTestId,
+      claimedAttemptIds: cleanAttemptId,
+      submissionsUsed: { $gt: 0 },
+    },
+    {
+      $inc: { submissionsUsed: -1 },
+      $pull: { claimedAttemptIds: cleanAttemptId },
+    },
+    { returnDocument: 'after' },
+  ).lean();
+
+  return Boolean(updated);
+}

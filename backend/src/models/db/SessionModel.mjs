@@ -13,6 +13,8 @@ const SessionSchema = new mongoose.Schema(
     passwordFingerprint: { type: String, required: true },
     accessTokenHash: { type: String, required: true, index: true },
     refreshTokenHash: { type: String, required: true, index: true },
+    previousRefreshTokenHash: { type: String, default: '' },
+    previousRefreshGraceUntil: { type: Date, default: null },
     accessExpiresAt: { type: Date, required: true },
     refreshExpiresAt: { type: Date, required: true },
     lastRotatedAt: { type: Date, required: true, default: Date.now },

@@ -8,10 +8,10 @@ import {
 } from '../../controllers/workspaceApiClient';
 
 export const AdminSmtpModal: React.FC = () => {
-  const { authToken, isAdmin, adminSettingsOpen, setAdminSettingsOpen } = useApp();
+  const { isAdmin, adminSettingsOpen, setAdminSettingsOpen } = useApp();
 
   const [host, setHost] = useState('smtp.gmail.com');
-  const [port, setPort] = useState(587);
+  const [portInput, setPortInput] = useState('587');
   const [secure, setSecure] = useState(false);
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
@@ -27,14 +27,14 @@ export const AdminSmtpModal: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    if (!adminSettingsOpen || !isAdmin || !authToken) return;
+    if (!adminSettingsOpen || !isAdmin) return;
     setLoading(true);
     setStatusMsg(null);
-    void fetchSmtpConfigApi(authToken).then((res) => {
+    void fetchSmtpConfigApi().then((res) => {
       setLoading(false);
       if (res.status === 'ok' && res.config) {
         setHost(res.config.host || '');
-        setPort(res.config.port || 587);
+        setPortInput(String(res.config.port || 587));
         setSecure(Boolean(res.config.secure));
         setUser(res.config.user || '');
         setHasPassword(Boolean(res.config.hasPassword));
@@ -46,15 +46,25 @@ export const AdminSmtpModal: React.FC = () => {
         setStatusMsg({ kind: 'error', text: res.message || 'Could not load SMTP config.' });
       }
     });
-  }, [adminSettingsOpen, isAdmin, authToken]);
+  }, [adminSettingsOpen, isAdmin]);
 
-  if (!adminSettingsOpen || !isAdmin || !authToken) return null;
+  if (!adminSettingsOpen || !isAdmin) return null;
+
+  const parsePort = () => {
+    const n = Number(portInput.trim());
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const port = parsePort();
+    if (!port) {
+      setStatusMsg({ kind: 'error', text: 'SMTP port must be a whole number between 1 and 65535.' });
+      return;
+    }
     setSaving(true);
     setStatusMsg(null);
-    const res = await saveSmtpConfigApi(authToken, {
+    const res = await saveSmtpConfigApi({
       host: host.trim(),
       port,
       secure,
@@ -75,9 +85,14 @@ export const AdminSmtpModal: React.FC = () => {
   };
 
   const handleTest = async () => {
+    const port = parsePort();
+    if (!port) {
+      setStatusMsg({ kind: 'error', text: 'SMTP port must be a whole number between 1 and 65535.' });
+      return;
+    }
     setTesting(true);
     setStatusMsg(null);
-    const res = await testSmtpConfigApi(authToken, {
+    const res = await testSmtpConfigApi({
       host: host.trim(),
       port,
       secure,
@@ -151,8 +166,10 @@ export const AdminSmtpModal: React.FC = () => {
                 <input
                   type="number"
                   required
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value) || 587)}
+                  min={1}
+                  max={65535}
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value)}
                   style={{ padding: '9px 12px', borderRadius: 10, border: '1px solid #cbd5e1' }}
                 />
               </label>
@@ -223,7 +240,7 @@ export const AdminSmtpModal: React.FC = () => {
                     type="email"
                     value={testRecipient}
                     onChange={(e) => setTestRecipient(e.target.value)}
-                    placeholder="bravesoul7070@gmail.com"
+                    placeholder="admin@example.com"
                     style={{ flex: 1, padding: '8px 10px', borderRadius: 9, border: '1px solid #cbd5e1', background: '#fff' }}
                   />
                   <button

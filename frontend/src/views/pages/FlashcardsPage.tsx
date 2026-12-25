@@ -16,7 +16,7 @@ import { useApp } from '../../controllers/AppController';
 import type { FlashcardDeck } from '../../models/ielts.types';
 
 export const FlashcardsPage: React.FC = () => {
-  const { decks, addFlashcardToDeck, removeCardFromDeck, openFlashcardModalWithTerm } = useApp();
+  const { decks, removeCardFromDeck, openFlashcardModalWithTerm } = useApp();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All');
@@ -25,6 +25,7 @@ export const FlashcardsPage: React.FC = () => {
   const [flipped, setFlipped] = useState(false);
   const [knownIds, setKnownIds] = useState<Record<string, boolean>>({});
   const [shuffledOrder, setShuffledOrder] = useState<number[] | null>(null);
+  const [cardError, setCardError] = useState<string | null>(null);
 
   useEffect(() => {
     const paramDeck = searchParams.get('deck');
@@ -225,9 +226,14 @@ export const FlashcardsPage: React.FC = () => {
 
           {/* Deck Card List */}
           <div style={{ marginTop: 36 }}>
-            <h3 style={{ color: 'var(--lb-ink)' }}>Cards in This Set ({activeDeck.cards.length})</h3>
+            <h3 style={{ color: 'var(--lb-ink)' }}>Cards in This Set ({orderedCards.length})</h3>
+            {cardError && (
+              <p style={{ margin: '0 0 10px', color: 'var(--lb-red)', fontSize: '0.84rem', fontWeight: 600 }}>
+                {cardError}
+              </p>
+            )}
             <div style={{ display: 'grid', gap: 10 }}>
-              {activeDeck.cards.map((c, idx) => (
+              {orderedCards.map((c, idx) => (
                 <div
                   key={c.id}
                   style={{
@@ -251,14 +257,26 @@ export const FlashcardsPage: React.FC = () => {
                     <strong style={{ color: 'var(--lb-ink)' }}>{c.term}</strong>
                     <div style={{ fontSize: '0.86rem', color: 'var(--lb-muted)' }}>{c.definition}</div>
                   </div>
-                  <button
-                    type="button"
-                    className="lb-icon-btn"
-                    onClick={() => removeCardFromDeck(activeDeck.id, c.id)}
-                    aria-label={`Remove ${c.term}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  {activeDeck.isUserCreated && (
+                    <button
+                      type="button"
+                      className="lb-icon-btn"
+                      onClick={async () => {
+                        setCardError(null);
+                        const res = await removeCardFromDeck(activeDeck.id, c.id);
+                        if (!res.ok) {
+                          setCardError(res.error || 'Could not remove card.');
+                          return;
+                        }
+                        if (cardIndex >= orderedCards.length - 1 && cardIndex > 0) {
+                          setCardIndex((i) => Math.max(0, i - 1));
+                        }
+                      }}
+                      aria-label={`Remove ${c.term}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -283,13 +301,7 @@ export const FlashcardsPage: React.FC = () => {
           <button
             type="button"
             className="lb-btn"
-            onClick={() => {
-              addFlashcardToDeck('My Custom Vocabulary', true, {
-                term: 'ubiquitous',
-                definition: 'Present, appearing, or found everywhere.',
-                example: 'Smartphones have become ubiquitous in university lecture halls.',
-              });
-            }}
+            onClick={() => openFlashcardModalWithTerm('', true)}
           >
             <Plus size={16} /> Create Custom Set
           </button>

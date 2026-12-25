@@ -4,6 +4,7 @@ import {
   createDbSession,
   hashPassword,
   hashTokenDigest,
+  isWithinRefreshGrace,
   computePasswordFingerprint,
   resolveAuthSession,
   revokeDbSession,
@@ -231,7 +232,16 @@ export async function handleRefreshToken(req, res, origin) {
     return sendJson(res, 401, { status: 'error', message: 'Session no longer active. Please sign in.' }, origin);
   }
 
-  if (sessionDoc.refreshTokenHash !== hashTokenDigest(candidateRefresh)) {
+  const refreshHash = hashTokenDigest(candidateRefresh);
+  if (sessionDoc.refreshTokenHash !== refreshHash) {
+    if (isWithinRefreshGrace(sessionDoc, refreshHash)) {
+      return sendJson(
+        res,
+        409,
+        { status: 'error', message: 'Session rotation already in progress. Please retry.' },
+        origin,
+      );
+    }
     await SessionModel.updateOne({ sessionId: sessionDoc.sessionId }, { $set: { revoked: true } });
     return sendJson(res, 401, { status: 'error', message: 'Session token invalidated. Please sign in again.' }, origin);
   }

@@ -27,6 +27,8 @@ export const WritingTestPage: React.FC = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiQueueState, setAiQueueState] = useState<QueueProgressUpdate | null>(null);
   const [aiEnvelope, setAiEnvelope] = useState<AiEvaluationEnvelope<WritingAiEvaluation> | null>(null);
+  const [savedToProgress, setSavedToProgress] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setEssay('');
@@ -34,6 +36,8 @@ export const WritingTestPage: React.FC = () => {
     setEvaluation(null);
     setAiLoading(false);
     setAiEnvelope(null);
+    setSavedToProgress(false);
+    setSaveError(null);
   }, [promptItem.id]);
 
   useEffect(() => {
@@ -95,6 +99,13 @@ export const WritingTestPage: React.FC = () => {
     setEvaluation(localRes);
     setAiEnvelope(env);
 
+    // Do not persist or consume the user's attempt when AI evaluation failed terminally
+    if (env.status === 'error') {
+      setSavedToProgress(false);
+      setSaveError(null);
+      return;
+    }
+
     const finalBand = env.status === 'ok' && env.evaluation ? env.evaluation.overallBand : localRes.overallBand;
     const saved = await recordAttempt({
       id: submissionId,
@@ -102,11 +113,18 @@ export const WritingTestPage: React.FC = () => {
       testId: promptItem.id,
       title: promptItem.title,
       bandScore: finalBand,
-      ...(env.status === 'ok' && env.evaluation ? { aiEvaluation: env.evaluation } : {}),
     });
 
-    if (!saved.ok && saved.limitReached) {
-      openLimitReachedNotice(saved.message);
+    setSavedToProgress(saved.ok);
+    if (!saved.ok) {
+      if (saved.limitReached) {
+        openLimitReachedNotice(saved.message);
+        setSaveError(null);
+      } else {
+        setSaveError(saved.message || 'Could not save your Writing attempt right now.');
+      }
+    } else {
+      setSaveError(null);
     }
   };
 
@@ -154,48 +172,65 @@ export const WritingTestPage: React.FC = () => {
             <h1 style={{ fontSize: '1.35rem', color: 'var(--lb-ink)', margin: '12px 0' }}>{promptItem.title}</h1>
             <p style={{ color: 'var(--lb-text)', marginBottom: 20 }}>{promptItem.prompt}</p>
 
-            {promptItem.chartData && (
-              <div style={{ background: 'var(--lb-surface)', borderRadius: 16, padding: 18, marginBottom: 20 }}>
-                <strong style={{ display: 'block', fontSize: '0.88rem', marginBottom: 12, color: 'var(--lb-ink)' }}>
-                  {promptItem.chartTitle}
-                </strong>
-                <svg viewBox="0 0 420 210" style={{ width: '100%', height: 'auto' }}>
-                  {promptItem.chartData.map((d, idx) => {
-                    const x = 35 + idx * 95;
-                    const h1 = d.seriesA * 2.4;
-                    const h2 = (d.seriesB ?? 0) * 2.4;
-                    return (
-                      <g key={d.label}>
-                        <rect x={x} y={165 - h1} width={26} height={h1} rx={4} fill="#1d4ed8" />
-                        <text x={x + 13} y={159 - h1} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#1e293b">
-                          {d.seriesA}%
-                        </text>
-                        {d.seriesB !== undefined && (
-                          <>
-                            <rect x={x + 30} y={165 - h2} width={26} height={h2} rx={4} fill="#e00000" />
-                            <text x={x + 43} y={159 - h2} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#1e293b">
-                              {d.seriesB}%
-                            </text>
-                          </>
-                        )}
-                        <text x={x + 28} y={185} textAnchor="middle" fontSize="10" fill="#475569">
-                          {d.label}
-                        </text>
-                      </g>
-                    );
-                  })}
-                  <line x1="20" y1="165" x2="405" y2="165" stroke="#cbd5e1" strokeWidth="1.5" />
-                </svg>
-                {promptItem.chartSeriesLabels && (
-                  <div style={{ display: 'flex', gap: 16, fontSize: '0.78rem', fontWeight: 700, marginTop: 6 }}>
-                    <span style={{ color: '#1d4ed8' }}>■ {promptItem.chartSeriesLabels[0]}</span>
-                    {promptItem.chartSeriesLabels[1] && (
-                      <span style={{ color: '#e00000' }}>■ {promptItem.chartSeriesLabels[1]}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            {promptItem.chartData && promptItem.chartData.length > 0 && (() => {
+              const data = promptItem.chartData;
+              const rawMax = Math.max(1, ...data.flatMap((d) => [d.seriesA, d.seriesB ?? 0]));
+              const maxVal = Math.max(100, Math.ceil(rawMax / 10) * 10);
+              const chartTop = 24;
+              const chartBottom = 165;
+              const maxBarH = chartBottom - chartTop;
+              const plotLeft = 20;
+              const plotWidth = 385;
+              const slot = plotWidth / data.length;
+              return (
+                <div style={{ background: 'var(--lb-surface)', borderRadius: 16, padding: 18, marginBottom: 20 }}>
+                  <strong style={{ display: 'block', fontSize: '0.88rem', marginBottom: 12, color: 'var(--lb-ink)' }}>
+                    {promptItem.chartTitle}
+                  </strong>
+                  <svg viewBox="0 0 420 210" style={{ width: '100%', height: 'auto' }}>
+                    {data.map((d, idx) => {
+                      const hasB = d.seriesB !== undefined;
+                      const barW = hasB
+                        ? Math.min(26, Math.max(8, (slot - 14) / 2))
+                        : Math.min(34, Math.max(14, slot - 18));
+                      const groupW = hasB ? barW * 2 + 4 : barW;
+                      const cx = plotLeft + idx * slot + slot / 2;
+                      const xA = cx - groupW / 2;
+                      const h1 = Math.max(0, (d.seriesA / maxVal) * maxBarH);
+                      const h2 = Math.max(0, ((d.seriesB ?? 0) / maxVal) * maxBarH);
+                      return (
+                        <g key={d.label}>
+                          <rect x={xA} y={chartBottom - h1} width={barW} height={h1} rx={4} fill="#1d4ed8" />
+                          <text x={xA + barW / 2} y={chartBottom - h1 - 6} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#1e293b">
+                            {d.seriesA}%
+                          </text>
+                          {hasB && (
+                            <>
+                              <rect x={xA + barW + 4} y={chartBottom - h2} width={barW} height={h2} rx={4} fill="#e00000" />
+                              <text x={xA + barW + 4 + barW / 2} y={chartBottom - h2 - 6} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#1e293b">
+                                {d.seriesB}%
+                              </text>
+                            </>
+                          )}
+                          <text x={cx} y={185} textAnchor="middle" fontSize="10" fill="#475569">
+                            {d.label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <line x1="20" y1={chartBottom} x2="405" y2={chartBottom} stroke="#cbd5e1" strokeWidth="1.5" />
+                  </svg>
+                  {promptItem.chartSeriesLabels && (
+                    <div style={{ display: 'flex', gap: 16, fontSize: '0.78rem', fontWeight: 700, marginTop: 6 }}>
+                      <span style={{ color: '#1d4ed8' }}>■ {promptItem.chartSeriesLabels[0]}</span>
+                      {promptItem.chartSeriesLabels[1] && (
+                        <span style={{ color: '#e00000' }}>■ {promptItem.chartSeriesLabels[1]}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           </div>
 
@@ -379,7 +414,15 @@ export const WritingTestPage: React.FC = () => {
                 <div style={{ fontSize: '0.82rem', color: 'var(--lb-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <span><strong>Next Focus:</strong> {aiEnvelope.evaluation.nextPracticeFocus}</span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to Progress Dashboard.
+                    {savedToProgress ? (
+                      <>
+                        <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to Progress Dashboard.
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle size={14} color="var(--lb-orange-accent)" /> {saveError || 'Not saved to Progress Dashboard.'}
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -457,7 +500,19 @@ export const WritingTestPage: React.FC = () => {
                   )}
 
                   <div style={{ marginTop: 12, fontSize: '0.8rem', color: 'var(--lb-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to your Progress Dashboard.
+                    {savedToProgress ? (
+                      <>
+                        <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to your Progress Dashboard.
+                      </>
+                    ) : saveError ? (
+                      <>
+                        <AlertCircle size={14} color="var(--lb-red-accent)" /> {saveError}
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle size={14} color="var(--lb-orange-accent)" /> Not saved — your submission slot was not used, so you can retry.
+                      </>
+                    )}
                   </div>
                 </div>
               )

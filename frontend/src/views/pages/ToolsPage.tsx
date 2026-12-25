@@ -3,16 +3,16 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Loader2, Play, Sparkles, Volume2 } from 'lucide-react';
 import { DICTATION_EXERCISES, TOOL_CATALOG } from '../../models/toolsCatalogModel';
 import { useApp } from '../../controllers/AppController';
-import type { AiEvaluationEnvelope, WritingAiEvaluation, WritingToolAiResult } from '../../models/ielts.types';
+import type { AiEvaluationEnvelope, WritingToolAiResult } from '../../models/ielts.types';
 import { evaluateWithAi } from '../../controllers/evaluationApiClient';
 import { evaluateWritingResponse } from '../../models/bandScoringModel';
 
 const INFORMAL_TO_ACADEMIC: Array<{ informal: RegExp; formal: string; tip: string }> = [
-  { informal: /\ba lot of\b/gi, formal: 'a substantial number of / considerable', tip: 'Replace "a lot of" with "considerable" or "a substantial amount of".' },
-  { informal: /\bvery good\b/gi, formal: 'highly effective / advantageous', tip: 'Replace "very good" with "highly effective" or "beneficial".' },
-  { informal: /\bbig problem\b/gi, formal: 'pressing challenge', tip: 'Replace "big problem" with "pressing challenge" or "significant issue".' },
-  { informal: /\bthings\b/gi, formal: 'factors / elements', tip: 'Specify "factors" or "aspects" instead of vague "things".' },
-  { informal: /\bget better\b/gi, formal: 'improve markedly', tip: 'Use "improve markedly" instead of "get better".' },
+  { informal: /\ba lot of\b/i, formal: 'a substantial number of / considerable', tip: 'Replace "a lot of" with "considerable" or "a substantial amount of".' },
+  { informal: /\bvery good\b/i, formal: 'highly effective / advantageous', tip: 'Replace "very good" with "highly effective" or "beneficial".' },
+  { informal: /\bbig problem\b/i, formal: 'pressing challenge', tip: 'Replace "big problem" with "pressing challenge" or "significant issue".' },
+  { informal: /\bthings\b/i, formal: 'factors / elements', tip: 'Specify "factors" or "aspects" instead of vague "things".' },
+  { informal: /\bget better\b/i, formal: 'improve markedly', tip: 'Use "improve markedly" instead of "get better".' },
 ];
 
 const PARAPHRASE_DRILLS = [
@@ -39,7 +39,7 @@ export const ToolsPage: React.FC = () => {
   const [minTarget, setMinTarget] = useState(250);
   const evalResult = evaluateWritingResponse(essayInput, minTarget);
   const [aiEssayLoading, setAiEssayLoading] = useState(false);
-  const [aiEssayEnv, setAiEssayEnv] = useState<AiEvaluationEnvelope<WritingAiEvaluation> | null>(null);
+  const [aiEssayEnv, setAiEssayEnv] = useState<AiEvaluationEnvelope<WritingToolAiResult> | null>(null);
   const [aiToolLoading, setAiToolLoading] = useState(false);
   const [aiToolEnv, setAiToolEnv] = useState<AiEvaluationEnvelope<WritingToolAiResult> | null>(null);
 
@@ -189,17 +189,16 @@ export const ToolsPage: React.FC = () => {
                       return;
                     }
                     setAiEssayLoading(true);
-                    const env = await evaluateWithAi<WritingAiEvaluation>(
-                      'writing',
+                    const env = await evaluateWithAi<WritingToolAiResult>(
+                      'writing_tool',
                       {
-                        testId: 'tool-writing-evaluator',
-                        taskType: minTarget === 150 ? 'Academic Task 1' : 'Task 2 Essay',
-                        minWords: minTarget,
-                        prompt: 'Standalone IELTS Writing Essay Checker',
-                        essay: essayInput,
+                        referencePrompt:
+                          minTarget === 150
+                            ? 'IELTS Writing Task 1 (150+ words) diagnostic review'
+                            : 'IELTS Writing Task 2 Essay (250+ words) diagnostic review',
+                        text: essayInput,
                       },
-                      'evaluate',
-                      { testId: 'tool-writing-evaluator' },
+                      'writing_evaluator',
                     );
                     setAiEssayEnv(env);
                     setAiEssayLoading(false);
@@ -217,17 +216,29 @@ export const ToolsPage: React.FC = () => {
               )}
 
               {aiEssayEnv?.status === 'ok' && aiEssayEnv.evaluation && (
-                <div style={{ marginTop: 14, padding: 16, borderRadius: 14, background: '#fff', border: '1px solid var(--lb-line)', fontSize: '0.88rem', display: 'grid', gap: 8 }}>
-                  <strong>
-                    AI Examiner Overall Band: {aiEssayEnv.evaluation.overallBand.toFixed(1)} · Vocab:{' '}
-                    {aiEssayEnv.evaluation.vocabularyComplexity}
-                  </strong>
-                  <p style={{ margin: 0 }}>{aiEssayEnv.evaluation.examinerSummary}</p>
-                  {aiEssayEnv.evaluation.improvedDraft && (
+                <div style={{ marginTop: 14, padding: 16, borderRadius: 14, background: '#fff', border: '1px solid var(--lb-line)', fontSize: '0.88rem', display: 'grid', gap: 10 }}>
+                  <strong>{aiEssayEnv.evaluation.summary}</strong>
+                  {aiEssayEnv.evaluation.findings.length > 0 && (
+                    <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>
+                      {aiEssayEnv.evaluation.findings.map((f, i) => (
+                        <li key={i}>
+                          “{f.original}” → <strong>“{f.improved}”</strong> ({f.rule})
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {aiEssayEnv.evaluation.revisedText && (
                     <div style={{ padding: 10, borderRadius: 10, background: 'var(--lb-green-wash)' }}>
                       <strong style={{ display: 'block', marginBottom: 4, color: 'var(--lb-green-accent)' }}>Upgraded Version:</strong>
-                      <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{aiEssayEnv.evaluation.improvedDraft}</p>
+                      <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{aiEssayEnv.evaluation.revisedText}</p>
                     </div>
+                  )}
+                  {aiEssayEnv.evaluation.tips.length > 0 && (
+                    <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--lb-muted)' }}>
+                      {aiEssayEnv.evaluation.tips.map((tip) => (
+                        <li key={tip}>{tip}</li>
+                      ))}
+                    </ul>
                   )}
                 </div>
               )}
@@ -266,7 +277,11 @@ export const ToolsPage: React.FC = () => {
                       <button
                         type="button"
                         className="lb-icon-btn"
-                        onClick={() => setGrammarText((txt) => txt.replace(f.informal, f.formal.split('/')[0].trim()))}
+                        onClick={() =>
+                          setGrammarText((txt) =>
+                            txt.replace(new RegExp(f.informal.source, 'gi'), f.formal.split('/')[0].trim()),
+                          )
+                        }
                       >
                         <Sparkles size={14} /> Apply Upgrade
                       </button>

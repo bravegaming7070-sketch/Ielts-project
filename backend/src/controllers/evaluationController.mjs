@@ -3,12 +3,12 @@ import {
   enqueueEvaluationJob,
   ensureRedisHealthy,
   getQueuedJobStatus,
+  persistEvaluatedAttempt,
   sanitizeEvaluationEnvelope,
   subscribeToEvaluationJob,
-  verifyJobAccessToken,
 } from '../services/evaluationQueueService.mjs';
 import { runIeltsEvaluation } from '../services/geminiEvaluatorService.mjs';
-import { claimSubmissionSlot } from '../services/submissionQuotaService.mjs';
+import { claimSubmissionSlot, releaseSubmissionSlot } from '../services/submissionQuotaService.mjs';
 import { requireAuth } from '../utils/authHelpers.mjs';
 import { buildCorsAndSecurityHeaders, readJsonBody, sendJson } from '../utils/httpHelpers.mjs';
 import { consumeRateLimit, isValidSlug, stripCrlf } from '../utils/securityHelpers.mjs';
@@ -21,7 +21,7 @@ const VALID_EVAL_MODULES = new Set([
   'writing_tool',
 ]);
 
-async function authorizeAuthenticatedEvaluationJob(req, res, origin, jobId, snap, resolvedUser) {
+async function authorizeAuthenticatedEvaluationJob(req, res, origin, snap, resolvedUser) {
   const resolved = resolvedUser || (await requireAuth(req, res, origin));
   if (!resolved) return false;
 
@@ -32,16 +32,6 @@ async function authorizeAuthenticatedEvaluationJob(req, res, origin, jobId, snap
       { status: 'error', message: 'Forbidden: you do not have access to this evaluation job.' },
       origin,
     );
-    return false;
-  }
-
-  const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-  const headerToken =
-    typeof req.headers['x-job-token'] === 'string' ? req.headers['x-job-token'].trim() : '';
-  const queryToken = url.searchParams.get('token') || '';
-  const candidateJobToken = headerToken || queryToken;
-  if (candidateJobToken && !verifyJobAccessToken(candidateJobToken, jobId, snap.ownerEmail)) {
-    sendJson(res, 403, { status: 'error', message: 'Invalid job token.' }, origin);
     return false;
   }
 
@@ -112,6 +102,7 @@ export async function handleEvaluateSubmission(req, res, origin) {
   const safeAttemptId = isValidSlug(attemptId, 100) ? attemptId : `att-${Date.now()}`;
   const ownerEmail = resolved.user.email;
 
+  let quotaClaimedByJob = false;
   if (module !== 'writing_tool') {
     if (!safeTestId) {
       return sendJson(
@@ -143,7 +134,26 @@ export async function handleEvaluateSubmission(req, res, origin) {
         origin,
       );
     }
+    quotaClaimedByJob = !quota.reusedSlot;
   }
+
+  const refundClaimedSlot = async () => {
+    if (!quotaClaimedByJob) return;
+    quotaClaimedByJob = false;
+    try {
+      await releaseSubmissionSlot({
+        learnerEmail: ownerEmail,
+        skill: module,
+        testId: safeTestId,
+        attemptId: safeAttemptId,
+      });
+    } catch (releaseErr) {
+      console.warn(
+        '[LexiBand Quota Release Warning]',
+        releaseErr instanceof Error ? releaseErr.message : releaseErr,
+      );
+    }
+  };
 
   const redisUp = await ensureRedisHealthy();
   if (redisUp) {
@@ -154,9 +164,12 @@ export async function handleEvaluateSubmission(req, res, origin) {
         payload,
         ownerEmail,
         attemptId: safeAttemptId,
+        testId: safeTestId,
+        quotaClaimedByJob,
       });
 
       if (queued.rejected === 'queue_full') {
+        await refundClaimedSlot();
         return sendJson(
           res,
           429,
@@ -169,13 +182,16 @@ export async function handleEvaluateSubmission(req, res, origin) {
         );
       }
 
+      if (queued.deduplicated) {
+        await refundClaimedSlot();
+      }
+
       return sendJson(
         res,
         202,
         {
           status: queued.status,
           jobId: queued.jobId,
-          jobToken: queued.jobToken,
           queuePosition: queued.queuePosition,
           deduplicated: Boolean(queued.deduplicated),
           message: 'Submission queued for Experienced IELTS Examiner evaluation.',
@@ -200,12 +216,32 @@ export async function handleEvaluateSubmission(req, res, origin) {
         abortSignal: controller.signal,
       });
 
+      const sanitized = sanitizeEvaluationEnvelope(result);
+      if (result.status === 'error') {
+        await refundClaimedSlot();
+      } else if (sanitized.status === 'ok' && module !== 'writing_tool') {
+        await persistEvaluatedAttempt({
+          ownerEmail,
+          attemptId: safeAttemptId,
+          module,
+          action: cleanAction,
+          testId: safeTestId,
+          title: stripCrlf(String(payload.testTitle || payload.title || payload.topic || safeTestId), 200),
+          evaluation: sanitized.evaluation,
+        }).catch((persistErr) => {
+          console.warn(
+            '[LexiBand Persist Evaluation Warning]',
+            persistErr instanceof Error ? persistErr.message : persistErr,
+          );
+        });
+      }
       const statusCode = result.status === 'error' ? 502 : 200;
-      return sendJson(res, statusCode, sanitizeEvaluationEnvelope(result), origin);
+      return sendJson(res, statusCode, sanitized, origin);
     } finally {
       clearTimeout(timer);
     }
   } catch {
+    await refundClaimedSlot();
     return sendJson(
       res,
       500,
@@ -236,7 +272,7 @@ export async function handleGetEvaluationJobStatus(req, res, origin, jobId) {
     return sendJson(res, 404, { status: 'error', message: 'Evaluation job not found or expired.' }, origin);
   }
 
-  const authorized = await authorizeAuthenticatedEvaluationJob(req, res, origin, jobId, snap, resolved);
+  const authorized = await authorizeAuthenticatedEvaluationJob(req, res, origin, snap, resolved);
   if (!authorized) return;
 
   return sendJson(
@@ -273,7 +309,7 @@ export async function handleStreamEvaluationJob(req, res, origin, jobId) {
     return sendJson(res, 404, { status: 'error', message: 'Evaluation job not found or expired.' }, origin);
   }
 
-  const authorized = await authorizeAuthenticatedEvaluationJob(req, res, origin, jobId, snap, resolved);
+  const authorized = await authorizeAuthenticatedEvaluationJob(req, res, origin, snap, resolved);
   if (!authorized) return;
 
   const headers = buildCorsAndSecurityHeaders(origin, {

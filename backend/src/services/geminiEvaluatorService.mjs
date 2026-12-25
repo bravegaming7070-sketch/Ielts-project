@@ -28,7 +28,7 @@ function extractJsonText(interaction) {
   return '';
 }
 
-async function callGeminiModel(ai, modelName, prepared, perAttemptTimeoutMs = 22000) {
+async function callGeminiModel(ai, modelName, prepared, perAttemptTimeoutMs = 22000, abortSignal) {
   const generationConfig = { ...prepared.generationConfig };
   if (modelName.includes('flash-lite')) {
     delete generationConfig.thinking_level;
@@ -46,7 +46,11 @@ async function callGeminiModel(ai, modelName, prepared, perAttemptTimeoutMs = 22
       },
       store: SERVER_CONFIG.generation.storeInteractions,
     },
-    { timeout: perAttemptTimeoutMs, maxRetries: 1 },
+    {
+      timeout: perAttemptTimeoutMs,
+      maxRetries: 1,
+      ...(abortSignal ? { signal: abortSignal } : {}),
+    },
   );
 }
 
@@ -225,15 +229,18 @@ export function parseStructuredJsonResponse(rawJson) {
   return { parsed, wasRepaired };
 }
 
-async function runWithFreeTierFallback(prepared, perAttemptTimeoutMs) {
+export async function runWithFreeTierFallback(prepared, perAttemptTimeoutMs, abortSignal) {
   const ai = getGeminiClient();
   let activeModel = SERVER_CONFIG.geminiModel;
   let fallbackUsed = false;
   let response;
 
   try {
-    response = await callGeminiModel(ai, activeModel, prepared, perAttemptTimeoutMs);
+    response = await callGeminiModel(ai, activeModel, prepared, perAttemptTimeoutMs, abortSignal);
   } catch (primaryErr) {
+    if (abortSignal?.aborted) {
+      throw primaryErr instanceof Error ? primaryErr : new Error('Evaluation request aborted.');
+    }
     const canFallback =
       SERVER_CONFIG.geminiFallbackModel &&
       SERVER_CONFIG.geminiFallbackModel !== activeModel &&
@@ -250,7 +257,7 @@ async function runWithFreeTierFallback(prepared, perAttemptTimeoutMs) {
     activeModel = SERVER_CONFIG.geminiFallbackModel;
     fallbackUsed = true;
     try {
-      response = await callGeminiModel(ai, activeModel, prepared, perAttemptTimeoutMs);
+      response = await callGeminiModel(ai, activeModel, prepared, perAttemptTimeoutMs, abortSignal);
     } catch (fallbackErr) {
       if (isRetryableQuotaOrModelError(fallbackErr)) {
         throw new Error(
@@ -294,7 +301,11 @@ export async function runIeltsEvaluation(body) {
     22000,
     Math.max(10000, Math.floor(SERVER_CONFIG.server.requestTimeoutMs * 0.5)),
   );
-  const { activeModel, fallbackUsed, data } = await runWithFreeTierFallback(prepared, perAttemptTimeoutMs);
+  const { activeModel, fallbackUsed, data } = await runWithFreeTierFallback(
+    prepared,
+    perAttemptTimeoutMs,
+    body?.abortSignal,
+  );
 
   return {
     status: 'ok',

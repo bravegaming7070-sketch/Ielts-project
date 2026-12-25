@@ -41,6 +41,17 @@ export function computePasswordFingerprint(email, passwordHash) {
     .digest('hex');
 }
 
+const REFRESH_GRACE_WINDOW_MS = 10_000;
+
+export function isWithinRefreshGrace(sessionDoc, refreshHash, now = new Date()) {
+  return Boolean(
+    sessionDoc?.previousRefreshTokenHash &&
+      sessionDoc.previousRefreshTokenHash === refreshHash &&
+      sessionDoc.previousRefreshGraceUntil &&
+      new Date(sessionDoc.previousRefreshGraceUntil).getTime() > now.getTime(),
+  );
+}
+
 export function hashTokenDigest(token) {
   return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }
@@ -218,6 +229,8 @@ export async function rotateDbSession(sessionDoc, user, req, res) {
     {
       $set: {
         accessTokenHash: hashTokenDigest(newAccessToken),
+        previousRefreshTokenHash: sessionDoc.refreshTokenHash,
+        previousRefreshGraceUntil: new Date(now.getTime() + REFRESH_GRACE_WINDOW_MS),
         refreshTokenHash: hashTokenDigest(newRefreshToken),
         accessExpiresAt,
         refreshExpiresAt,
@@ -342,7 +355,16 @@ export async function resolveAuthSession(req, res) {
     if (!sessionDoc || sessionDoc.refreshExpiresAt <= now) return null;
 
     if (sessionDoc.refreshTokenHash !== refreshHash) {
-      // Stale/reused refresh token detected -> invalidate session
+      if (isWithinRefreshGrace(sessionDoc, refreshHash, now)) {
+        const user = await LearnerProfileModel.findOne({ email: sessionDoc.learnerEmail }).select('+passwordHash');
+        if (!user || !user.passwordHash) return null;
+        if (computePasswordFingerprint(user.email, user.passwordHash) !== sessionDoc.passwordFingerprint) {
+          await SessionModel.updateOne({ sessionId: sessionDoc.sessionId }, { $set: { revoked: true } });
+          return null;
+        }
+        return { user, session: sessionDoc, rotatedTokens: null };
+      }
+      // Stale/reused refresh token detected outside grace window -> invalidate session
       await SessionModel.updateOne({ sessionId: sessionDoc.sessionId }, { $set: { revoked: true } });
       return null;
     }

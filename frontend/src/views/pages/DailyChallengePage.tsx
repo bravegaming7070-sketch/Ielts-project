@@ -5,9 +5,10 @@ import { DAILY_CHALLENGE_QUESTIONS } from '../../models/toolsCatalogModel';
 import { convertRawScoreToBand } from '../../models/bandScoringModel';
 
 export const DailyChallengePage: React.FC = () => {
-  const { recordAttempt, learner } = useApp();
+  const { recordAttempt, learner, isAuthenticated, openLimitReachedNotice } = useApp();
   const [selected, setSelected] = useState<Record<number, number>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [saveNote, setSaveNote] = useState<string>('');
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
@@ -20,20 +21,33 @@ export const DailyChallengePage: React.FC = () => {
     (q) => selected[q.id] === q.answerIndex,
   ).length;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     setSubmitted(true);
     const band = convertRawScoreToBand(
       Math.round((correctCount / DAILY_CHALLENGE_QUESTIONS.length) * 40),
       'reading-academic',
     );
-    recordAttempt({
+    if (!isAuthenticated) {
+      setSaveNote('Sign in to save your daily challenge history to your Progress Dashboard.');
+      return;
+    }
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const saved = await recordAttempt({
       skill: 'reading',
-      testId: 'daily-challenge',
-      title: 'Daily IELTS Sprint Challenge',
+      testId: `daily-challenge-${dayKey}`,
+      title: `Daily IELTS Sprint Challenge (${dayKey})`,
       rawScore: correctCount,
       totalQuestions: DAILY_CHALLENGE_QUESTIONS.length,
       bandScore: band,
     });
+    if (saved.limitReached) {
+      setSaveNote('Today’s challenge was already recorded — this run is practice only.');
+      openLimitReachedNotice(saved.message);
+    } else if (saved.ok) {
+      setSaveNote('Attempt saved to your Progress Dashboard.');
+    } else {
+      setSaveNote('Could not save this attempt right now.');
+    }
   };
 
   return (
@@ -68,7 +82,7 @@ export const DailyChallengePage: React.FC = () => {
                   {learner?.name ?? 'You'} scored {correctCount} / {DAILY_CHALLENGE_QUESTIONS.length} in {elapsed}s
                 </strong>
                 <div style={{ fontSize: '0.88rem', color: 'var(--lb-muted)' }}>
-                  Attempt saved to your local Progress Dashboard.
+                  {saveNote || 'Attempt completed.'}
                 </div>
               </div>
             </div>
@@ -78,6 +92,7 @@ export const DailyChallengePage: React.FC = () => {
               onClick={() => {
                 setSelected({});
                 setSubmitted(false);
+                setSaveNote('');
                 setElapsed(0);
               }}
             >
@@ -136,7 +151,7 @@ export const DailyChallengePage: React.FC = () => {
 
         {!submitted && (
           <div style={{ marginTop: 22, display: 'flex', justifyContent: 'flex-end' }}>
-            <button type="button" className="lb-btn" onClick={handleSubmit}>
+            <button type="button" className="lb-btn" onClick={() => void handleSubmit()}>
               Submit Daily Challenge
             </button>
           </div>

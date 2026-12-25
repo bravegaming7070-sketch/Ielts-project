@@ -26,6 +26,7 @@ export const SpeakingTestPage: React.FC = () => {
   const [micError, setMicError] = useState<string | null>(null);
   const [selfBand, setSelfBand] = useState(7.0);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [transcriptNote, setTranscriptNote] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiQueueState, setAiQueueState] = useState<QueueProgressUpdate | null>(null);
@@ -40,6 +41,7 @@ export const SpeakingTestPage: React.FC = () => {
   useEffect(() => {
     setPart(1);
     setSavedNotice(false);
+    setSaveError(null);
     setAiEnvelope(null);
     setElapsedSeconds(0);
   }, [test.id]);
@@ -191,10 +193,15 @@ export const SpeakingTestPage: React.FC = () => {
                   title: test.title,
                   bandScore: selfBand,
                 });
-                if (!saved.ok && saved.limitReached) {
-                  openLimitReachedNotice(saved.message);
+                if (!saved.ok) {
+                  if (saved.limitReached) {
+                    openLimitReachedNotice(saved.message);
+                  } else {
+                    setSaveError(saved.message || 'Could not save your Speaking score right now.');
+                  }
                   return;
                 }
+                setSaveError(null);
                 setSavedNotice(true);
               }}
             >
@@ -257,12 +264,16 @@ export const SpeakingTestPage: React.FC = () => {
                     testId: test.id,
                     title: `${test.title} (Part ${part})`,
                     bandScore: env.evaluation.overallBand,
-                    aiEvaluation: env.evaluation,
                   });
-                  if (!saved.ok && saved.limitReached) {
-                    openLimitReachedNotice(saved.message);
+                  if (!saved.ok) {
+                    if (saved.limitReached) {
+                      openLimitReachedNotice(saved.message);
+                    } else {
+                      setSaveError(saved.message || 'Could not save your Speaking attempt right now.');
+                    }
                     return;
                   }
+                  setSaveError(null);
                   setSavedNotice(true);
                 }
               }}
@@ -331,6 +342,11 @@ export const SpeakingTestPage: React.FC = () => {
         {micError && (
           <p style={{ padding: 12, borderRadius: 12, background: 'var(--lb-orange-wash)', color: 'var(--lb-orange-accent)', fontSize: '0.88rem' }}>
             {micError}
+          </p>
+        )}
+        {saveError && (
+          <p role="alert" style={{ padding: 12, borderRadius: 12, background: 'var(--lb-red-wash)', color: 'var(--lb-red-accent)', fontSize: '0.88rem', fontWeight: 600 }}>
+            {saveError}
           </p>
         )}
         {savedNotice && (

@@ -18,17 +18,15 @@ import { useApp } from '../../controllers/AppController';
 import { AiDiagnosticPanel } from '../components/AiDiagnosticPanel';
 import { ExamSessionTopBar } from '../components/ExamSessionTopBar';
 import { TestCommentsSection } from '../components/TestCommentsSection';
-import type { AiEvaluationEnvelope, ObjectiveAiDiagnostic, QuestionItem } from '../../models/ielts.types';
+import type { AiEvaluationEnvelope, ObjectiveAiDiagnostic } from '../../models/ielts.types';
 import { evaluateWithAi, type QueueProgressUpdate } from '../../controllers/evaluationApiClient';
-import { bandToCefr, scalePartialScoreToBand } from '../../models/bandScoringModel';
-
-function isAnswerCorrect(item: QuestionItem, userRaw: string | undefined): boolean {
-  if (!userRaw) return false;
-  const normalized = userRaw.trim().toLowerCase();
-  if (!normalized) return false;
-  const expected = Array.isArray(item.answer) ? item.answer : [item.answer];
-  return expected.some((ans) => ans.trim().toLowerCase() === normalized);
-}
+import {
+  bandToCefr,
+  formatOptionLabel,
+  getOptionValue,
+  isAnswerCorrect,
+  scalePartialScoreToBand,
+} from '../../models/bandScoringModel';
 
 export const ReadingTestPage: React.FC = () => {
   const { testId } = useParams<{ testId: string }>();
@@ -57,6 +55,7 @@ export const ReadingTestPage: React.FC = () => {
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [flagged, setFlagged] = useState<Record<number, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [isPracticeRetake, setIsPracticeRetake] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [focusMode, setFocusMode] = useState(false);
   const [fontSize, setFontSize] = useState(16);
@@ -67,6 +66,7 @@ export const ReadingTestPage: React.FC = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiQueueState, setAiQueueState] = useState<QueueProgressUpdate | null>(null);
   const [aiResult, setAiResult] = useState<AiEvaluationEnvelope<ObjectiveAiDiagnostic> | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const leftPaneRef = useRef<HTMLDivElement | null>(null);
@@ -84,8 +84,10 @@ export const ReadingTestPage: React.FC = () => {
     setAnswers({});
     setFlagged({});
     setSubmitted(false);
+    setIsPracticeRetake(false);
     setAiLoading(false);
     setAiResult(null);
+    setSaveError(null);
     setElapsedSeconds(0);
     setActiveQuestionId(activeParts[0]?.groups[0]?.items[0]?.id ?? 1);
   }, [test.id, singlePartParam, activeParts]);
@@ -124,6 +126,12 @@ export const ReadingTestPage: React.FC = () => {
   const bandScore = scalePartialScoreToBand(correctCount, allQuestions.length, scaleMode);
 
   const handleSubmit = async () => {
+    if (isPracticeRetake) {
+      setSaveError(null);
+      setSubmitted(true);
+      return;
+    }
+
     if (!isAuthenticated) {
       openAuthModal(
         'register',
@@ -149,11 +157,16 @@ export const ReadingTestPage: React.FC = () => {
       categoryBreakdown: breakdown,
     });
 
-    if (!saved.ok && saved.limitReached) {
-      openLimitReachedNotice(saved.message);
+    if (!saved.ok) {
+      if (saved.limitReached) {
+        openLimitReachedNotice(saved.message);
+      } else {
+        setSaveError(saved.message || 'Could not save your Reading attempt right now. Please try again.');
+      }
       return;
     }
 
+    setSaveError(null);
     setSubmitted(true);
     setAiLoading(true);
     setAiQueueState(null);
@@ -351,6 +364,22 @@ export const ReadingTestPage: React.FC = () => {
 
         {/* Right Questions Pane */}
         <div className="lb-exam-pane" style={{ fontSize: Math.max(14, fontSize - 1) }}>
+          {saveError && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: 16,
+                padding: '10px 14px',
+                borderRadius: 12,
+                background: 'var(--lb-red-wash)',
+                color: 'var(--lb-red-accent)',
+                fontSize: '0.86rem',
+                fontWeight: 600,
+              }}
+            >
+              {saveError}
+            </div>
+          )}
           {submitted && (
             <div
               style={{
@@ -371,6 +400,7 @@ export const ReadingTestPage: React.FC = () => {
                   </div>
                   <div style={{ fontSize: '0.84rem', color: 'var(--lb-text)' }}>
                     Estimated CEFR: {bandToCefr(bandScore)}
+                    {isPracticeRetake && ' · Practice retake (not saved or counted toward quota)'}
                   </div>
                 </div>
                 <button
@@ -380,11 +410,13 @@ export const ReadingTestPage: React.FC = () => {
                   onClick={() => {
                     setAnswers({});
                     setSubmitted(false);
+                    setIsPracticeRetake(true);
                     setAiResult(null);
+                    setSaveError(null);
                     setElapsedSeconds(0);
                   }}
                 >
-                  <RotateCcw size={14} /> Retake
+                  <RotateCcw size={14} /> Practice Again (not saved)
                 </button>
               </div>
               <AiDiagnosticPanel
@@ -445,13 +477,9 @@ export const ReadingTestPage: React.FC = () => {
                       {item.options ? (
                         <div style={{ display: 'grid', gap: 8 }}>
                           {item.options.map((opt, idx) => {
-                            const optValue =
-                              item.kind === 'tfng' ? opt : String.fromCharCode(65 + idx);
+                            const optValue = getOptionValue(item, opt, idx);
                             const isSelected = userVal === optValue;
-                            const expectedList = Array.isArray(item.answer)
-                              ? item.answer
-                              : [item.answer];
-                            const isOptAnswer = expectedList.includes(optValue);
+                            const isOptAnswer = isAnswerCorrect(item, optValue);
                             let cls = 'lb-q-option';
                             if (submitted) {
                               if (isOptAnswer) cls += ' correct';
@@ -475,7 +503,7 @@ export const ReadingTestPage: React.FC = () => {
                                 />
                                 <span className="lb-letter-pill">{String.fromCharCode(65 + idx)}</span>
                                 <span style={{ fontSize: '0.92em' }}>
-                                  {item.kind === 'tfng' ? opt : opt.replace(/^[A-C]\)\s*/, '')}
+                                  {formatOptionLabel(item.kind, opt)}
                                 </span>
                               </label>
                             );

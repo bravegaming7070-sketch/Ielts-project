@@ -154,6 +154,21 @@ export async function handleUpsertLearner(req, res, origin) {
   );
 }
 
+function sanitizeCategoryBreakdown(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw).slice(0, 30);
+  const cleaned = {};
+  for (const [k, v] of entries) {
+    const key = stripCrlf(k, 80);
+    if (!key || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const total = Math.max(0, Math.min(200, Math.round(Number(v.total))));
+    const correct = Math.max(0, Math.min(total, Math.round(Number(v.correct))));
+    if (!Number.isFinite(total) || !Number.isFinite(correct)) continue;
+    cleaned[key] = { correct, total };
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 export async function handleSaveAttempt(req, res, origin) {
   if (!isDatabaseConnected()) {
     return sendJson(res, 503, { status: 'error', message: 'Attempt storage is unavailable.' }, origin);
@@ -211,31 +226,56 @@ export async function handleSaveAttempt(req, res, origin) {
     );
   }
 
+  const existingAttempt = await TestAttemptModel.findOne({ attemptId }).select('learnerEmail aiEvaluation').lean();
+  if (existingAttempt && existingAttempt.learnerEmail !== resolved.user.email) {
+    return sendJson(
+      res,
+      409,
+      { status: 'error', message: 'Attempt identifier is already assigned to another account.' },
+      origin,
+    );
+  }
+
   const rawScore = Number.isFinite(Number(body.rawScore)) ? Number(body.rawScore) : undefined;
   const totalQuestions = Number.isFinite(Number(body.totalQuestions)) ? Number(body.totalQuestions) : undefined;
   const completedAt =
     typeof body.completedAt === 'string' && body.completedAt.length <= 40
       ? body.completedAt
       : new Date().toISOString();
+  const categoryBreakdown = sanitizeCategoryBreakdown(body.categoryBreakdown);
+  const keepServerBand =
+    (skill === 'writing' || skill === 'speaking') && Boolean(existingAttempt?.aiEvaluation);
 
-  await TestAttemptModel.findOneAndUpdate(
-    { attemptId, learnerEmail: resolved.user.email },
-    {
-      attemptId,
-      learnerEmail: resolved.user.email,
-      skill,
-      testId,
-      title,
-      rawScore,
-      totalQuestions,
-      bandScore: Math.round(bandScore * 2) / 2,
-      completedAt,
-      categoryBreakdown:
-        body.categoryBreakdown && typeof body.categoryBreakdown === 'object' ? body.categoryBreakdown : undefined,
-      aiEvaluation: body.aiEvaluation ?? undefined,
-    },
-    { upsert: true, returnDocument: 'after' },
-  );
+  try {
+    await TestAttemptModel.findOneAndUpdate(
+      { attemptId, learnerEmail: resolved.user.email },
+      {
+        $set: {
+          attemptId,
+          learnerEmail: resolved.user.email,
+          skill,
+          testId,
+          title,
+          ...(rawScore !== undefined ? { rawScore } : {}),
+          ...(totalQuestions !== undefined ? { totalQuestions } : {}),
+          ...(!keepServerBand ? { bandScore: Math.round(bandScore * 2) / 2 } : {}),
+          completedAt,
+          ...(categoryBreakdown ? { categoryBreakdown } : {}),
+        },
+      },
+      { upsert: true, returnDocument: 'after' },
+    );
+  } catch (err) {
+    if (err?.code === 11000) {
+      return sendJson(
+        res,
+        409,
+        { status: 'error', message: 'Attempt identifier conflict. Please try again.' },
+        origin,
+      );
+    }
+    throw err;
+  }
 
   return sendJson(res, 201, { status: 'ok', attemptId }, origin);
 }
@@ -272,9 +312,6 @@ export async function handleAddFlashcard(req, res, origin) {
     term: cleanTerm,
     definition: cleanDef,
     example: typeof card?.example === 'string' ? card.example.trim().slice(0, 500) : undefined,
-    bandLevel: typeof card?.bandLevel === 'string' ? stripCrlf(card.bandLevel, 40) : undefined,
-    partOfSpeech: typeof card?.partOfSpeech === 'string' ? stripCrlf(card.partOfSpeech, 40) : undefined,
-    sourcePassage: typeof card?.sourcePassage === 'string' ? stripCrlf(card.sourcePassage, 200) : undefined,
   };
 
   if (isNew) {

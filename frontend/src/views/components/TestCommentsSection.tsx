@@ -15,7 +15,7 @@ interface TestCommentsSectionProps {
 }
 
 export const TestCommentsSection: React.FC<TestCommentsSectionProps> = ({ skill, testId }) => {
-  const { isAuthenticated, authToken, openAuthModal } = useApp();
+  const { isAuthenticated, learner, openAuthModal } = useApp();
   const [comments, setComments] = useState<TestCommentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [content, setContent] = useState('');
@@ -33,7 +33,7 @@ export const TestCommentsSection: React.FC<TestCommentsSectionProps> = ({ skill,
     return () => {
       active = false;
     };
-  }, [skill, testId, authToken]);
+  }, [skill, testId, learner?.email]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

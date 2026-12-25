@@ -256,3 +256,29 @@ export function evaluateWritingResponse(text: string, minWords: number): Writing
     improvements,
   };
 }
+
+export function isAnswerCorrect(
+  item: { answer: string | string[] },
+  userRaw: string | undefined,
+): boolean {
+  if (!userRaw) return false;
+  const normalized = userRaw.trim().toLowerCase();
+  if (!normalized) return false;
+  const expected = Array.isArray(item.answer) ? item.answer : [item.answer];
+  return expected.some((ans) => ans.trim().toLowerCase() === normalized);
+}
+
+export function getOptionValue(
+  item: { kind: string; answer: string | string[] },
+  opt: string,
+  idx: number,
+): string {
+  if (item.kind === 'tfng') return opt;
+  const expected = Array.isArray(item.answer) ? item.answer : [item.answer];
+  const usesLetterKeys = expected.length > 0 && expected.every((a) => /^[A-Z]$/i.test(a.trim()));
+  return usesLetterKeys ? String.fromCharCode(65 + idx) : opt;
+}
+
+export function formatOptionLabel(kind: string, opt: string): string {
+  return kind === 'tfng' ? opt : opt.replace(/^[A-Z]\)\s*/, '');
+}

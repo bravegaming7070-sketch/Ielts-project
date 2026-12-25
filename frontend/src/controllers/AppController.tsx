@@ -17,20 +17,18 @@ import { fetchAiHealth } from './evaluationApiClient';
 import {
   SESSION_STORAGE_KEYS,
   addFlashcardToDb,
+  clearLegacyStoredTokens,
   createTestInDb,
   deleteFlashcardFromDb,
   deleteTestInDb,
-  fetchCurrentUserApi,
   fetchTestsFromDb,
   fetchWorkspaceFromDb,
-  getStoredRefreshToken,
   loginUserApi,
   logoutUserApi,
   refreshSessionApi,
   registerSessionListeners,
   registerUserApi,
   saveAttemptToDb,
-  saveLearnerToDb,
   updateTestInDb,
 } from './workspaceApiClient';
 
@@ -45,7 +43,6 @@ export interface ModuleEditorState {
 
 interface AppContextValue {
   learner: LearnerProfile | null;
-  authToken: string | null;
   isAuthenticated: boolean;
   isAdmin: boolean;
   loginWithPassword: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -60,7 +57,7 @@ interface AppContextValue {
 
   decks: FlashcardDeck[];
   addFlashcardToDeck: (deckIdOrNewTitle: string, isNew: boolean, card: Omit<FlashcardItem, 'id'>) => void;
-  removeCardFromDeck: (deckId: string, cardId: string) => void;
+  removeCardFromDeck: (deckId: string, cardId: string) => Promise<{ ok: boolean; error?: string }>;
 
   attempts: TestAttemptRecord[];
   recordAttempt: (
@@ -98,7 +95,8 @@ interface AppContextValue {
   closeModuleEditor: () => void;
 
   flashcardDraftTerm: string | null;
-  openFlashcardModalWithTerm: (term: string) => void;
+  flashcardDraftNewDeck: boolean;
+  openFlashcardModalWithTerm: (term: string, newDeck?: boolean) => void;
   closeFlashcardModal: () => void;
 }
 
@@ -123,16 +121,6 @@ function loadCachedAttempts(email?: string | null): TestAttemptRecord[] {
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [authToken, setAuthToken] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(SESSION_STORAGE_KEYS.accessToken);
-    } catch {
-      return null;
-    }
-  });
-
-  const [refreshToken, setRefreshToken] = useState<string | null>(() => getStoredRefreshToken());
-
   const [learner, setLearner] = useState<LearnerProfile | null>(() => {
     try {
       const raw = localStorage.getItem(SESSION_STORAGE_KEYS.learner);
@@ -180,9 +168,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     mode: 'create',
   });
   const [flashcardDraftTerm, setFlashcardDraftTerm] = useState<string | null>(null);
+  const [flashcardDraftNewDeck, setFlashcardDraftNewDeck] = useState(false);
 
-  const isAuthenticated = Boolean(learner && authToken);
-  const isAdmin = Boolean(learner?.canManage && authToken);
+  const isAuthenticated = Boolean(learner);
+  const isAdmin = Boolean(learner?.canManage);
 
   const openAuthModal = (mode: 'login' | 'register' = 'login', notice?: string) => {
     setAuthModalMode(mode);
@@ -206,9 +195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     registerSessionListeners(
-      ({ token, refreshToken: nextRefresh, rotateIntervalMs: nextInterval, learner: nextLearner }) => {
-        setAuthToken(token);
-        setRefreshToken(nextRefresh);
+      ({ rotateIntervalMs: nextInterval, learner: nextLearner }) => {
         lastRotatedAtRef.current = Date.now();
         if (nextInterval && nextInterval >= 60000) {
           setRotateIntervalMs(nextInterval);
@@ -218,8 +205,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
       () => {
-        setAuthToken(null);
-        setRefreshToken(null);
         setLearner(null);
         setAttempts([]);
         setAdminSettingsOpen(false);
@@ -233,6 +218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // Ignore storage cleanup errors
     }
+    clearLegacyStoredTokens();
 
     void refreshAiHealth();
 
@@ -247,25 +233,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
-    if (authToken || refreshToken) {
-      void fetchCurrentUserApi(authToken).then((meRes) => {
-        if (meRes.status === 'ok' && meRes.learner) {
-          setLearner(meRes.learner);
-        } else if (meRes.status === 'unauthenticated') {
-          setAuthToken(null);
-          setRefreshToken(null);
-          setLearner(null);
-          setAttempts([]);
-        }
-      });
-    }
-
-    void fetchWorkspaceFromDb(authToken).then((ws) => {
+    void fetchWorkspaceFromDb().then((ws) => {
       if (!ws || ws.source !== 'server') return;
       if (ws.learner) {
         setLearner(ws.learner);
         setAttempts(ws.attempts);
       } else {
+        setLearner(null);
         setAttempts([]);
       }
       if (ws.decks.length > 0) setDecks(ws.decks);
@@ -274,20 +248,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Rotate JWT tokens every 5 minutes against database so active sessions never unexpectedly expire
+  // Rotate JWT cookies every 5 minutes against database so active sessions never unexpectedly expire
   useEffect(() => {
-    if (!learner || (!authToken && !refreshToken)) return;
+    if (!learner) return;
 
     const tickMs = Math.max(60000, rotateIntervalMs);
     const intervalId = window.setInterval(() => {
-      void refreshSessionApi(refreshToken);
+      void refreshSessionApi();
     }, tickMs);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'hidden') return;
       const elapsed = Date.now() - lastRotatedAtRef.current;
       if (elapsed >= tickMs - 15000) {
-        void refreshSessionApi(refreshToken);
+        void refreshSessionApi();
       }
     };
 
@@ -299,7 +273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [learner, authToken, refreshToken, rotateIntervalMs]);
+  }, [learner, rotateIntervalMs]);
 
   useEffect(() => {
     try {
@@ -309,24 +283,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Ignore storage quota errors
     }
   }, [learner]);
-
-  useEffect(() => {
-    try {
-      if (authToken) localStorage.setItem(SESSION_STORAGE_KEYS.accessToken, authToken);
-      else localStorage.removeItem(SESSION_STORAGE_KEYS.accessToken);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [authToken]);
-
-  useEffect(() => {
-    try {
-      if (refreshToken) localStorage.setItem(SESSION_STORAGE_KEYS.refreshToken, refreshToken);
-      else localStorage.removeItem(SESSION_STORAGE_KEYS.refreshToken);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [refreshToken]);
 
   useEffect(() => {
     try {
@@ -346,8 +302,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [attempts, learner?.email]);
 
-  const hydrateAuthenticatedWorkspace = async (token: string) => {
-    const ws = await fetchWorkspaceFromDb(token);
+  const hydrateAuthenticatedWorkspace = async () => {
+    const ws = await fetchWorkspaceFromDb();
     if (ws && ws.source === 'server') {
       setAttempts(ws.attempts);
       if (ws.decks.length > 0) setDecks(ws.decks);
@@ -356,17 +312,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginWithPassword = async (email: string, password: string) => {
     const res = await loginUserApi(email, password);
-    if (res.status !== 'ok' || !res.token || !res.learner) {
+    if (res.status !== 'ok' || !res.learner) {
       return { ok: false, error: res.message || 'Invalid email or password.' };
     }
     lastRotatedAtRef.current = Date.now();
     if (res.rotateIntervalMs) setRotateIntervalMs(res.rotateIntervalMs);
-    setAuthToken(res.token);
-    setRefreshToken(res.refreshToken ?? null);
     setLearner(res.learner);
     setAttempts([]);
     setAuthModalOpen(false);
-    await hydrateAuthenticatedWorkspace(res.token);
+    await hydrateAuthenticatedWorkspace();
     return { ok: true };
   };
 
@@ -377,24 +331,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     targetBand: number,
   ) => {
     const res = await registerUserApi(name, email, password, targetBand);
-    if (res.status !== 'ok' || !res.token || !res.learner) {
+    if (res.status !== 'ok' || !res.learner) {
       return { ok: false, error: res.message || 'Registration failed.' };
     }
     lastRotatedAtRef.current = Date.now();
     if (res.rotateIntervalMs) setRotateIntervalMs(res.rotateIntervalMs);
-    setAuthToken(res.token);
-    setRefreshToken(res.refreshToken ?? null);
     setLearner(res.learner);
     setAttempts([]);
     setAuthModalOpen(false);
-    await hydrateAuthenticatedWorkspace(res.token);
+    await hydrateAuthenticatedWorkspace();
     return { ok: true };
   };
 
   const logoutLearner = () => {
-    void logoutUserApi(authToken, refreshToken);
-    setAuthToken(null);
-    setRefreshToken(null);
+    void logoutUserApi();
     setLearner(null);
     setAttempts([]);
     setDecks(INITIAL_FLASHCARD_DECKS);
@@ -402,17 +352,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const togglePro = () => {
-    if (!learner || !authToken) {
+    if (!learner) {
       setPricingModalOpen(false);
       setAuthModalOpen(true);
       return;
     }
-    setLearner((prev) => {
-      if (!prev) return prev;
-      const next: LearnerProfile = { ...prev, isPro: !prev.isPro };
-      void saveLearnerToDb(next);
-      return next;
-    });
+    // Local session preview flag only (server intentionally ignores client isPro updates)
+    setLearner((prev) => (prev ? { ...prev, isPro: !prev.isPro } : prev));
     setPricingModalOpen(false);
   };
 
@@ -442,7 +388,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     });
 
-    if (authToken) {
+    if (learner) {
       void addFlashcardToDb({
         deckId: newDeckId,
         deckTitle: newDeckTitle,
@@ -452,15 +398,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const removeCardFromDeck = (deckId: string, cardId: string) => {
+  const removeCardFromDeck = async (
+    deckId: string,
+    cardId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetDeck = decks.find((d) => d.id === deckId);
+    if (learner) {
+      if (targetDeck && !targetDeck.isUserCreated) {
+        return { ok: false, error: 'Default study decks cannot be modified.' };
+      }
+      const deleted = await deleteFlashcardFromDb(deckId, cardId);
+      if (!deleted) {
+        return { ok: false, error: 'Could not delete card. Please try again.' };
+      }
+    }
     setDecks((prev) =>
       prev.map((d) =>
         d.id === deckId ? { ...d, cards: d.cards.filter((c) => c.id !== cardId) } : d,
       ),
     );
-    if (authToken) {
-      void deleteFlashcardFromDb(deckId, cardId);
-    }
+    return { ok: true };
   };
 
   const recordAttempt = async (
@@ -473,14 +430,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       completedAt: new Date().toISOString(),
     };
 
-    if (authToken) {
+    if (learner) {
       const saved = await saveAttemptToDb(fullRecord);
-      if (!saved.ok && saved.limitReached) {
+      if (!saved.ok) {
         return {
           ok: false,
           id: attemptId,
-          limitReached: true,
-          message: saved.message || 'Submission limit reached for this test.',
+          limitReached: saved.limitReached,
+          message:
+            saved.message ||
+            (saved.limitReached
+              ? 'Submission limit reached for this test.'
+              : 'Could not save your attempt right now. Please try again.'),
         };
       }
     }
@@ -509,10 +470,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
   const createModuleItem = async (skill: SkillType, item: AnyModuleItem) => {
-    if (!authToken || !isAdmin) {
+    if (!isAdmin) {
       return { ok: false, error: 'Authorized sign-in is required to add module content.' };
     }
-    const res = await createTestInDb(authToken, skill, item);
+    const res = await createTestInDb(skill, item);
     if (res.status !== 'ok' || !res.item) {
       return { ok: false, error: res.message || 'Unable to create test item.' };
     }
@@ -526,10 +487,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateModuleItem = async (skill: SkillType, testId: string, item: AnyModuleItem) => {
-    if (!authToken || !isAdmin) {
+    if (!isAdmin) {
       return { ok: false, error: 'Authorized sign-in is required to edit module content.' };
     }
-    const res = await updateTestInDb(authToken, skill, testId, item);
+    const res = await updateTestInDb(skill, testId, item);
     if (res.status !== 'ok' || !res.item) {
       return { ok: false, error: res.message || 'Unable to update test item.' };
     }
@@ -543,10 +504,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteModuleItem = async (skill: SkillType, testId: string) => {
-    if (!authToken || !isAdmin) {
+    if (!isAdmin) {
       return { ok: false, error: 'Authorized sign-in is required to delete module content.' };
     }
-    const res = await deleteTestInDb(authToken, skill, testId);
+    const res = await deleteTestInDb(skill, testId);
     if (res.status !== 'ok') {
       return { ok: false, error: res.message || 'Unable to delete item.' };
     }
@@ -564,14 +525,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeModuleEditor = () =>
     setModuleEditor((prev) => ({ ...prev, open: false, item: undefined }));
 
-  const openFlashcardModalWithTerm = (term: string) => setFlashcardDraftTerm(term);
-  const closeFlashcardModal = () => setFlashcardDraftTerm(null);
+  const openFlashcardModalWithTerm = (term: string, newDeck = false) => {
+    setFlashcardDraftNewDeck(newDeck);
+    setFlashcardDraftTerm(term);
+  };
+  const closeFlashcardModal = () => {
+    setFlashcardDraftTerm(null);
+    setFlashcardDraftNewDeck(false);
+  };
 
   return (
     <AppContext.Provider
       value={{
         learner,
-        authToken,
         isAuthenticated,
         isAdmin,
         loginWithPassword,
@@ -610,6 +576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openModuleEditor,
         closeModuleEditor,
         flashcardDraftTerm,
+        flashcardDraftNewDeck,
         openFlashcardModalWithTerm,
         closeFlashcardModal,
       }}

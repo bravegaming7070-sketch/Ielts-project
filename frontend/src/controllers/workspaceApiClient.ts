@@ -12,11 +12,11 @@ import type {
 } from '../models/ielts.types';
 
 export const SESSION_STORAGE_KEYS = {
-  accessToken: 'lexiband_token_v1',
-  refreshToken: 'lexiband_refresh_v1',
   learner: 'lexiband_learner_v1',
   decks: 'lexiband_decks_v1',
 };
+
+const LEGACY_TOKEN_KEYS = ['lexiband_token_v1', 'lexiband_refresh_v1'];
 
 export interface TestCommentItem {
   id: string;
@@ -61,76 +61,43 @@ export interface AuthResponse {
   message?: string;
 }
 
-type TokenUpdateListener = (tokens: {
-  token: string;
-  refreshToken: string;
+type SessionUpdateListener = (session: {
   rotateIntervalMs?: number;
   learner?: LearnerProfile;
 }) => void;
 
 type SessionInvalidListener = () => void;
 
-let onTokenUpdate: TokenUpdateListener | null = null;
+let onSessionUpdate: SessionUpdateListener | null = null;
 let onSessionInvalid: SessionInvalidListener | null = null;
 let inFlightRefresh: Promise<{
   ok: boolean;
   revoked?: boolean;
-  token?: string;
-  refreshToken?: string;
   rotateIntervalMs?: number;
   learner?: LearnerProfile;
 }> | null = null;
 
 export function registerSessionListeners(
-  updateCb: TokenUpdateListener,
+  updateCb: SessionUpdateListener,
   invalidCb: SessionInvalidListener,
 ) {
-  onTokenUpdate = updateCb;
+  onSessionUpdate = updateCb;
   onSessionInvalid = invalidCb;
 }
 
-export function getStoredAccessToken(): string | null {
+export function clearLegacyStoredTokens() {
   try {
-    return localStorage.getItem(SESSION_STORAGE_KEYS.accessToken);
+    for (const key of LEGACY_TOKEN_KEYS) {
+      localStorage.removeItem(key);
+    }
   } catch {
-    return null;
+    // Ignore storage access restrictions
   }
 }
 
-export function getStoredRefreshToken(): string | null {
-  try {
-    return localStorage.getItem(SESSION_STORAGE_KEYS.refreshToken);
-  } catch {
-    return null;
-  }
-}
-
-export function persistTokens(token: string | null, refreshToken: string | null) {
-  try {
-    if (token) localStorage.setItem(SESSION_STORAGE_KEYS.accessToken, token);
-    else localStorage.removeItem(SESSION_STORAGE_KEYS.accessToken);
-
-    if (refreshToken) localStorage.setItem(SESSION_STORAGE_KEYS.refreshToken, refreshToken);
-    else localStorage.removeItem(SESSION_STORAGE_KEYS.refreshToken);
-  } catch {
-    // Ignore storage quota restrictions
-  }
-}
-
-function captureRotatedHeaders(res: Response) {
-  const nextAccess = res.headers.get('X-Refreshed-Access-Token');
-  const nextRefresh = res.headers.get('X-Refreshed-Refresh-Token');
-  if (nextAccess && nextRefresh) {
-    persistTokens(nextAccess, nextRefresh);
-    onTokenUpdate?.({ token: nextAccess, refreshToken: nextRefresh });
-  }
-}
-
-export async function refreshSessionApi(explicitRefreshToken?: string | null): Promise<{
+export async function refreshSessionApi(): Promise<{
   ok: boolean;
   revoked?: boolean;
-  token?: string;
-  refreshToken?: string;
   rotateIntervalMs?: number;
   learner?: LearnerProfile;
 }> {
@@ -138,26 +105,17 @@ export async function refreshSessionApi(explicitRefreshToken?: string | null): P
     return inFlightRefresh;
   }
 
-  const refreshToken = explicitRefreshToken ?? getStoredRefreshToken();
-  if (!refreshToken) {
-    return { ok: false, revoked: true };
-  }
-
   inFlightRefresh = (async () => {
     try {
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Refresh-Token': refreshToken,
-        },
-        body: JSON.stringify({ refreshToken }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
       });
 
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
-          persistTokens(null, null);
           onSessionInvalid?.();
           return { ok: false, revoked: true };
         }
@@ -165,18 +123,13 @@ export async function refreshSessionApi(explicitRefreshToken?: string | null): P
       }
 
       const data = (await res.json()) as AuthResponse;
-      if (data.status === 'ok' && data.token && data.refreshToken) {
-        persistTokens(data.token, data.refreshToken);
-        onTokenUpdate?.({
-          token: data.token,
-          refreshToken: data.refreshToken,
+      if (data.status === 'ok') {
+        onSessionUpdate?.({
           rotateIntervalMs: data.rotateIntervalMs,
           learner: data.learner,
         });
         return {
           ok: true,
-          token: data.token,
-          refreshToken: data.refreshToken,
           rotateIntervalMs: data.rotateIntervalMs,
           learner: data.learner,
         };
@@ -196,20 +149,11 @@ export async function refreshSessionApi(explicitRefreshToken?: string | null): P
 export async function authorizedFetch(
   input: string,
   init: RequestInit = {},
-  explicitAccessToken?: string | null,
 ): Promise<Response> {
-  const makeRequest = (tokenOverride?: string | null) => {
-    const accessToken = tokenOverride ?? explicitAccessToken ?? getStoredAccessToken();
-    const refreshToken = getStoredRefreshToken();
+  const makeRequest = () => {
     const headers = new Headers(init.headers || {});
     if (init.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
-    }
-    if (accessToken) {
-      headers.set('Authorization', `Bearer ${accessToken}`);
-    }
-    if (refreshToken) {
-      headers.set('X-Refresh-Token', refreshToken);
     }
     return fetch(input, {
       ...init,
@@ -219,13 +163,11 @@ export async function authorizedFetch(
   };
 
   let res = await makeRequest();
-  captureRotatedHeaders(res);
 
-  if (res.status === 401 && getStoredRefreshToken()) {
+  if (res.status === 401) {
     const refreshed = await refreshSessionApi();
-    if (refreshed.ok && refreshed.token) {
-      res = await makeRequest(refreshed.token);
-      captureRotatedHeaders(res);
+    if (refreshed.ok) {
+      res = await makeRequest();
     }
   }
 
@@ -240,11 +182,7 @@ export async function loginUserApi(email: string, password: string): Promise<Aut
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const data = (await res.json()) as AuthResponse;
-    if (data.status === 'ok' && data.token && data.refreshToken) {
-      persistTokens(data.token, data.refreshToken);
-    }
-    return data;
+    return (await res.json()) as AuthResponse;
   } catch {
     return { status: 'error', message: 'Unable to reach authentication server.' };
   }
@@ -263,56 +201,38 @@ export async function registerUserApi(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, email, password, targetBand }),
     });
-    const data = (await res.json()) as AuthResponse;
-    if (data.status === 'ok' && data.token && data.refreshToken) {
-      persistTokens(data.token, data.refreshToken);
-    }
-    return data;
+    return (await res.json()) as AuthResponse;
   } catch {
     return { status: 'error', message: 'Unable to reach registration server.' };
   }
 }
 
-export async function logoutUserApi(
-  token?: string | null,
-  refreshToken?: string | null,
-): Promise<void> {
+export async function logoutUserApi(): Promise<void> {
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (refreshToken) headers['X-Refresh-Token'] = refreshToken;
     await fetch('/api/auth/logout', {
       method: 'POST',
       credentials: 'include',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
   } catch {
-    // Always clear client credentials cleanly even if offline
+    // Always clear client session state cleanly even if offline
   } finally {
-    persistTokens(null, null);
+    clearLegacyStoredTokens();
   }
 }
 
-export async function fetchCurrentUserApi(
-  token?: string | null,
-): Promise<{ status: 'ok' | 'unauthenticated' | 'offline'; learner: LearnerProfile | null }> {
+export async function fetchCurrentUserApi(): Promise<{
+  status: 'ok' | 'unauthenticated' | 'offline';
+  learner: LearnerProfile | null;
+}> {
   try {
-    const res = await authorizedFetch('/api/auth/me', { method: 'GET' }, token);
+    const res = await authorizedFetch('/api/auth/me', { method: 'GET' });
     if (res.status === 401 || res.status === 403) {
       return { status: 'unauthenticated', learner: null };
     }
     if (!res.ok) return { status: 'offline', learner: null };
-    const data = (await res.json()) as {
-      status: string;
-      learner?: LearnerProfile;
-      token?: string;
-      refreshToken?: string;
-    };
-    if (data.token && data.refreshToken) {
-      persistTokens(data.token, data.refreshToken);
-      onTokenUpdate?.({ token: data.token, refreshToken: data.refreshToken, learner: data.learner });
-    }
+    const data = (await res.json()) as { status: string; learner?: LearnerProfile };
     return { status: 'ok', learner: data.learner ?? null };
   } catch {
     return { status: 'offline', learner: null };
@@ -330,19 +250,14 @@ export async function fetchTestsFromDb(): Promise<DbTestsResponse | null> {
 }
 
 export async function createTestInDb(
-  token: string,
   skill: SkillType,
   item: ReadingTest | ListeningTest | WritingPrompt | SpeakingTest,
 ): Promise<{ status: 'ok' | 'error'; item?: unknown; message?: string }> {
   try {
-    const res = await authorizedFetch(
-      '/api/tests',
-      {
-        method: 'POST',
-        body: JSON.stringify({ skill, item }),
-      },
-      token,
-    );
+    const res = await authorizedFetch('/api/tests', {
+      method: 'POST',
+      body: JSON.stringify({ skill, item }),
+    });
     return (await res.json()) as { status: 'ok' | 'error'; item?: unknown; message?: string };
   } catch {
     return { status: 'error', message: 'Network error while creating test.' };
@@ -350,7 +265,6 @@ export async function createTestInDb(
 }
 
 export async function updateTestInDb(
-  token: string,
   skill: SkillType,
   testId: string,
   item: ReadingTest | ListeningTest | WritingPrompt | SpeakingTest,
@@ -362,7 +276,6 @@ export async function updateTestInDb(
         method: 'PUT',
         body: JSON.stringify({ item }),
       },
-      token,
     );
     return (await res.json()) as { status: 'ok' | 'error'; item?: unknown; message?: string };
   } catch {
@@ -371,7 +284,6 @@ export async function updateTestInDb(
 }
 
 export async function deleteTestInDb(
-  token: string,
   skill: SkillType,
   testId: string,
 ): Promise<{ status: 'ok' | 'error'; message?: string }> {
@@ -379,7 +291,6 @@ export async function deleteTestInDb(
     const res = await authorizedFetch(
       `/api/tests/${encodeURIComponent(skill)}/${encodeURIComponent(testId)}`,
       { method: 'DELETE' },
-      token,
     );
     return (await res.json()) as { status: 'ok' | 'error'; message?: string };
   } catch {
@@ -387,11 +298,13 @@ export async function deleteTestInDb(
   }
 }
 
-export async function fetchSmtpConfigApi(
-  token: string,
-): Promise<{ status: 'ok' | 'error'; config?: SmtpPublicConfig; message?: string }> {
+export async function fetchSmtpConfigApi(): Promise<{
+  status: 'ok' | 'error';
+  config?: SmtpPublicConfig;
+  message?: string;
+}> {
   try {
-    const res = await authorizedFetch('/api/admin/smtp', { method: 'GET' }, token);
+    const res = await authorizedFetch('/api/admin/smtp', { method: 'GET' });
     return (await res.json()) as { status: 'ok' | 'error'; config?: SmtpPublicConfig; message?: string };
   } catch {
     return { status: 'error', message: 'Failed to load SMTP configuration.' };
@@ -399,18 +312,13 @@ export async function fetchSmtpConfigApi(
 }
 
 export async function saveSmtpConfigApi(
-  token: string,
   payload: Omit<SmtpPublicConfig, 'hasPassword' | 'source'> & { pass?: string },
 ): Promise<{ status: 'ok' | 'error'; config?: SmtpPublicConfig; message?: string }> {
   try {
-    const res = await authorizedFetch(
-      '/api/admin/smtp',
-      {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      },
-      token,
-    );
+    const res = await authorizedFetch('/api/admin/smtp', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
     return (await res.json()) as { status: 'ok' | 'error'; config?: SmtpPublicConfig; message?: string };
   } catch {
     return { status: 'error', message: 'Failed to save SMTP configuration.' };
@@ -418,18 +326,13 @@ export async function saveSmtpConfigApi(
 }
 
 export async function testSmtpConfigApi(
-  token: string,
   payload: Omit<SmtpPublicConfig, 'hasPassword' | 'source'> & { pass?: string; testRecipient?: string },
 ): Promise<{ status: 'ok' | 'error'; message?: string }> {
   try {
-    const res = await authorizedFetch(
-      '/api/admin/smtp/test',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-      token,
-    );
+    const res = await authorizedFetch('/api/admin/smtp/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
     return (await res.json()) as { status: 'ok' | 'error'; message?: string };
   } catch {
     return { status: 'error', message: 'Failed to verify SMTP connection.' };
@@ -437,7 +340,6 @@ export async function testSmtpConfigApi(
 }
 
 export async function extractModuleFromPdfApi(
-  token: string,
   skill: SkillType,
   file: File,
   hint = '',
@@ -457,19 +359,15 @@ export async function extractModuleFromPdfApi(
   });
 
   try {
-    const res = await authorizedFetch(
-      '/api/admin/extract-pdf',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          skill,
-          fileName: file.name,
-          pdfBase64: base64,
-          hint,
-        }),
-      },
-      token,
-    );
+    const res = await authorizedFetch('/api/admin/extract-pdf', {
+      method: 'POST',
+      body: JSON.stringify({
+        skill,
+        fileName: file.name,
+        pdfBase64: base64,
+        hint,
+      }),
+    });
     return (await res.json()) as {
       status: 'ok' | 'error';
       warning?: string;
@@ -481,9 +379,9 @@ export async function extractModuleFromPdfApi(
   }
 }
 
-export async function fetchWorkspaceFromDb(token?: string | null): Promise<DbWorkspaceResponse | null> {
+export async function fetchWorkspaceFromDb(): Promise<DbWorkspaceResponse | null> {
   try {
-    const res = await authorizedFetch('/api/workspace', { method: 'GET' }, token);
+    const res = await authorizedFetch('/api/workspace', { method: 'GET' });
     if (!res.ok) return null;
     return (await res.json()) as DbWorkspaceResponse;
   } catch {
@@ -498,7 +396,6 @@ export async function saveLearnerToDb(profile: Partial<LearnerProfile>): Promise
       body: JSON.stringify({
         name: profile.name,
         targetBand: profile.targetBand,
-        isPro: profile.isPro,
       }),
     });
     return res.ok;

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Queue, QueueEvents } from 'bullmq';
+import { ensureDatabaseReady } from '../config/database.mjs';
 import { SERVER_CONFIG } from '../config/envConfig.mjs';
 import {
   buildRedisOptions,
@@ -7,6 +8,7 @@ import {
   createThrottledRedisLogger,
   probeRedisConnection,
 } from '../config/redisConfig.mjs';
+import { TestAttemptModel } from '../models/db/TestAttemptModel.mjs';
 
 let sharedQueue = null;
 let sharedQueueEvents = null;
@@ -96,22 +98,6 @@ export function isRedisHealthy() {
   return redisReady;
 }
 
-export function signJobAccessToken(jobId, ownerEmail = '') {
-  const payload = `${String(jobId)}::${String(ownerEmail || '').toLowerCase()}`;
-  return crypto
-    .createHmac('sha256', SERVER_CONFIG.auth.secret)
-    .update(payload)
-    .digest('base64url');
-}
-
-export function verifyJobAccessToken(token, jobId, ownerEmail = '') {
-  if (!token || typeof token !== 'string' || !jobId) return false;
-  const expected = signJobAccessToken(jobId, ownerEmail);
-  const a = Buffer.from(token);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
 /**
  * Removes internal AI model / provider metadata before persisting or serving results.
  */
@@ -130,12 +116,72 @@ export function sanitizeEvaluationEnvelope(rawResult) {
   };
 }
 
+const ATTEMPT_SKILLS = new Set(['reading', 'listening', 'writing', 'speaking']);
+
+/**
+ * Persists server-generated AI evaluations directly onto TestAttempt so clients
+ * cannot forge aiEvaluation payloads via POST /api/attempts.
+ */
+export async function persistEvaluatedAttempt({
+  ownerEmail,
+  attemptId,
+  module,
+  action = 'evaluate',
+  testId,
+  title,
+  evaluation,
+}) {
+  const normalizedEmail = String(ownerEmail || '').trim().toLowerCase();
+  const normalizedSkill = String(module || '').trim().toLowerCase();
+  const cleanAttemptId = String(attemptId || '').trim();
+  if (!normalizedEmail || !cleanAttemptId || !ATTEMPT_SKILLS.has(normalizedSkill) || !evaluation) {
+    return false;
+  }
+  if (!(await ensureDatabaseReady())) return false;
+
+  const updateSet = { aiEvaluation: evaluation };
+  const evaluatedBand = Number(evaluation?.overallBand);
+  const roundedBand =
+    Number.isFinite(evaluatedBand) && evaluatedBand >= 0 && evaluatedBand <= 9
+      ? Math.round(evaluatedBand * 2) / 2
+      : 0;
+  if ((normalizedSkill === 'writing' || normalizedSkill === 'speaking') && action === 'evaluate' && roundedBand > 0) {
+    updateSet.bandScore = roundedBand;
+  }
+
+  const existing = await TestAttemptModel.findOne({ attemptId: cleanAttemptId }).select('learnerEmail').lean();
+  if (existing && existing.learnerEmail !== normalizedEmail) return false;
+
+  const cleanTestId = String(testId || '').trim() || `${normalizedSkill}-attempt`;
+  const cleanTitle = String(title || cleanTestId).trim().slice(0, 200);
+
+  await TestAttemptModel.findOneAndUpdate(
+    { attemptId: cleanAttemptId, learnerEmail: normalizedEmail },
+    {
+      $set: updateSet,
+      $setOnInsert: {
+        attemptId: cleanAttemptId,
+        learnerEmail: normalizedEmail,
+        skill: normalizedSkill,
+        testId: cleanTestId,
+        title: cleanTitle,
+        ...(updateSet.bandScore === undefined ? { bandScore: roundedBand } : {}),
+        completedAt: new Date().toISOString(),
+      },
+    },
+    { upsert: true, returnDocument: 'after' },
+  );
+  return true;
+}
+
 export async function enqueueEvaluationJob({
   module,
   action = 'evaluate',
   payload,
   ownerEmail = '',
   attemptId = null,
+  testId = null,
+  quotaClaimedByJob = false,
 }) {
   const queue = getEvaluationQueue();
   const cmd = getCommandRedis();
@@ -163,7 +209,6 @@ export async function enqueueEvaluationJob({
         return {
           status: state === 'active' ? 'processing' : 'queued',
           jobId: existingJob.id,
-          jobToken: signJobAccessToken(existingJob.id, normalizedOwner),
           queuePosition: Math.max(1, waitingCount),
           deduplicated: true,
         };
@@ -180,6 +225,8 @@ export async function enqueueEvaluationJob({
       payload,
       ownerEmail: normalizedOwner || null,
       attemptId: attemptId || null,
+      testId: testId || null,
+      quotaClaimedByJob: Boolean(quotaClaimedByJob),
       submittedAt: new Date().toISOString(),
     },
     { jobId },
@@ -190,7 +237,6 @@ export async function enqueueEvaluationJob({
   return {
     status: 'queued',
     jobId: String(job.id),
-    jobToken: signJobAccessToken(String(job.id), normalizedOwner),
     queuePosition: Math.max(1, waitingCount + 1),
     deduplicated: false,
   };

@@ -23,7 +23,7 @@ export function buildCorsAndSecurityHeaders(origin, extraHeaders = {}) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Refresh-Token, X-Job-Token';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Refresh-Token';
     headers['Access-Control-Expose-Headers'] = 'X-Refreshed-Access-Token, X-Refreshed-Refresh-Token, X-Session-Rotated-At';
     headers.Vary = 'Origin, Cookie';
   } else {

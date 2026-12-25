@@ -40,7 +40,7 @@ export async function seedAdminUser() {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')) || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const ok = await connectDatabase();
   if (!ok) {
     console.error('[LexiBand Admin Seed] Could not connect to MongoDB.');

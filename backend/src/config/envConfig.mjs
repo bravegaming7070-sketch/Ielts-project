@@ -17,6 +17,28 @@ function parseBool(value, fallback) {
   return String(value).toLowerCase() === 'true';
 }
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+const rawAuthSecret = (process.env.AUTH_SECRET || '').trim();
+if (!rawAuthSecret && isProduction) {
+  throw new Error('[LexiBand Security] AUTH_SECRET must be set in production.');
+}
+const authSecret =
+  rawAuthSecret ||
+  (() => {
+    console.warn('[LexiBand Security] AUTH_SECRET missing in .env; generating ephemeral dev secret.');
+    return crypto.randomBytes(48).toString('hex');
+  })();
+
+const accessSecret = (process.env.JWT_ACCESS_SECRET || '').trim() || authSecret;
+const refreshSecret = (process.env.JWT_REFRESH_SECRET || '').trim() || authSecret;
+if (
+  isProduction &&
+  (!(process.env.JWT_ACCESS_SECRET || '').trim() || !(process.env.JWT_REFRESH_SECRET || '').trim())
+) {
+  console.warn('[LexiBand Security] JWT_ACCESS_SECRET/JWT_REFRESH_SECRET unset; deriving from AUTH_SECRET.');
+}
+
 const rawApiKey = (process.env.GEMINI_API_KEY || '').trim();
 const isPlaceholderKey =
   !rawApiKey ||
@@ -58,26 +80,17 @@ export const SERVER_CONFIG = {
     autoSeed: parseBool(process.env.MONGODB_AUTO_SEED, true),
   },
   auth: {
-    secret:
-      (process.env.AUTH_SECRET || '').trim() ||
-      (() => {
-        console.warn('[LexiBand Security] AUTH_SECRET missing in .env; generating ephemeral secret.');
-        return crypto.randomBytes(48).toString('hex');
-      })(),
-    accessSecret:
-      (process.env.JWT_ACCESS_SECRET || process.env.AUTH_SECRET || '').trim() ||
-      crypto.randomBytes(48).toString('hex'),
-    refreshSecret:
-      (process.env.JWT_REFRESH_SECRET || process.env.AUTH_SECRET || '').trim() ||
-      crypto.randomBytes(48).toString('hex'),
+    secret: authSecret,
+    accessSecret,
+    refreshSecret,
     accessTtlMs: Math.max(60000, Math.round(parseNumber(process.env.JWT_ACCESS_TTL_MS, 300000))),
     refreshTtlMs: Math.max(3600000, Math.round(parseNumber(process.env.JWT_REFRESH_TTL_MS, 2592000000))),
     rotateIntervalMs: Math.max(60000, Math.round(parseNumber(process.env.TOKEN_ROTATE_INTERVAL_MS, 300000))),
     tokenTtlMs: 30 * 24 * 60 * 60 * 1000,
   },
   adminSeed: {
-    email: (process.env.ADMIN_SEED_EMAIL || 'bravesoul7070@gmail.com').trim().toLowerCase(),
-    password: process.env.ADMIN_SEED_PASSWORD || 'Admin123',
+    email: (process.env.ADMIN_SEED_EMAIL || '').trim().toLowerCase(),
+    password: process.env.ADMIN_SEED_PASSWORD || '',
   },
   smtp: {
     host: (process.env.SMTP_HOST || '').trim(),

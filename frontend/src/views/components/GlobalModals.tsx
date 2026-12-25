@@ -421,7 +421,7 @@ const PricingModal: React.FC = () => {
               <h4 style={{ margin: '0 0 6px', color: 'var(--lb-ink)' }}>Pro Study Pass</h4>
             </div>
             <p style={{ fontSize: '1.5rem', fontWeight: 800, margin: '0 0 12px', color: 'var(--lb-ink)' }}>
-              $9<span style={{ fontSize: '0.85rem', fontWeight: 500, color: 'var(--lb-muted)' }}>/mo (Free Preview)</span>
+              $9<span style={{ fontSize: '0.85rem', fontWeight: 500, color: 'var(--lb-muted)' }}>/mo (Local Session Preview)</span>
             </p>
             <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 18px', display: 'grid', gap: 8, fontSize: '0.86rem' }}>
               <li style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Check size={16} color="#d00000" /> Unlimited Writing &amp; Speaking reviews</li>
@@ -430,8 +430,11 @@ const PricingModal: React.FC = () => {
             </ul>
             <button type="button" className="lb-btn" style={{ width: '100%' }} onClick={togglePro}>
               <Sparkles size={16} />
-              {learner?.isPro ? 'Pro Pass Active (Disable)' : 'Activate Pro Preview'}
+              {learner?.isPro ? 'Pro Preview Active (Disable)' : 'Toggle Local Pro Preview'}
             </button>
+            <p style={{ margin: '8px 0 0', fontSize: '0.74rem', color: 'var(--lb-muted)', textAlign: 'center' }}>
+              Preview badge only — does not persist or unlock paid quotas.
+            </p>
           </div>
         </div>
       </div>
@@ -442,7 +445,14 @@ const PricingModal: React.FC = () => {
 const SelectionFlashcardPopup: React.FC = () => {
   const location = useLocation();
   const isExamMode = location.pathname.startsWith('/test/');
-  const { decks, addFlashcardToDeck, flashcardDraftTerm, openFlashcardModalWithTerm, closeFlashcardModal } = useApp();
+  const {
+    decks,
+    addFlashcardToDeck,
+    flashcardDraftTerm,
+    flashcardDraftNewDeck,
+    openFlashcardModalWithTerm,
+    closeFlashcardModal,
+  } = useApp();
   const [floatingPos, setFloatingPos] = useState<{ top: number; left: number; text: string } | null>(null);
   const [term, setTerm] = useState('');
   const [definition, setDefinition] = useState('');
@@ -455,10 +465,10 @@ const SelectionFlashcardPopup: React.FC = () => {
       setTerm(flashcardDraftTerm);
       setDefinition('');
       setSelectedDeck(decks[0]?.id ?? '');
-      setNewDeckMode(false);
+      setNewDeckMode(flashcardDraftNewDeck);
       setNewDeckName('');
     }
-  }, [flashcardDraftTerm, decks]);
+  }, [flashcardDraftTerm, flashcardDraftNewDeck, decks]);
 
   useEffect(() => {
     if (isExamMode) {

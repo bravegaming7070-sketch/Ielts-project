@@ -27,7 +27,7 @@ function serializePublicSmtp(cfg, source) {
 
 async function resolveEffectiveSmtpConfig() {
   if (isDatabaseConnected()) {
-    const dbDoc = await SmtpConfigModel.findOne({ key: 'primary' }).select('+pass').lean();
+    const dbDoc = await SmtpConfigModel.findOne({ configKey: 'default' }).select('+pass').lean();
     if (dbDoc) {
       return {
         config: {
@@ -103,7 +103,7 @@ export async function handleUpdateSmtpConfig(req, res, origin) {
     return sendJson(res, 400, { status: 'error', message: 'Invalid From email address.' }, origin);
   }
 
-  const existingDoc = await SmtpConfigModel.findOne({ key: 'primary' }).select('+pass').lean();
+  const existingDoc = await SmtpConfigModel.findOne({ configKey: 'default' }).select('+pass').lean();
   const nextPlainPass =
     typeof body.pass === 'string' && body.pass.trim() !== ''
       ? body.pass.slice(0, 256)
@@ -112,10 +112,10 @@ export async function handleUpdateSmtpConfig(req, res, origin) {
   const encryptedPass = nextPlainPass ? encryptSecret(nextPlainPass) : '';
 
   const saved = await SmtpConfigModel.findOneAndUpdate(
-    { key: 'primary' },
+    { configKey: 'default' },
     {
       $set: {
-        key: 'primary',
+        configKey: 'default',
         host,
         port,
         secure,

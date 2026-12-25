@@ -1,9 +1,5 @@
 import type { AiEvaluationEnvelope, AiHealthStatus } from '../models/ielts.types';
-import {
-  authorizedFetch,
-  getStoredAccessToken,
-  getStoredRefreshToken,
-} from './workspaceApiClient';
+import { authorizedFetch } from './workspaceApiClient';
 
 export type EvaluationModule = 'reading' | 'listening' | 'writing' | 'speaking' | 'writing_tool';
 
@@ -23,7 +19,6 @@ export interface EvaluateWithAiOptions {
 interface EnqueuedJobResponse {
   status: 'queued' | 'processing' | 'error';
   jobId?: string;
-  jobToken?: string;
   queuePosition?: number;
   message?: string;
 }
@@ -48,7 +43,6 @@ export async function fetchAiHealth(): Promise<AiHealthStatus | null> {
 
 async function waitForQueuedEvaluation<T>(
   jobId: string,
-  jobToken: string | undefined,
   onQueueUpdate?: (update: QueueProgressUpdate) => void,
 ): Promise<AiEvaluationEnvelope<T>> {
   return new Promise((resolve) => {
@@ -82,8 +76,7 @@ async function waitForQueuedEvaluation<T>(
     // Real-time Server-Sent Events stream from BullMQ QueueEvents
     if (typeof EventSource !== 'undefined') {
       try {
-        const tokenParam = jobToken ? `?token=${encodeURIComponent(jobToken)}` : '';
-        const streamUrl = `/api/evaluations/jobs/${encodeURIComponent(jobId)}/stream${tokenParam}`;
+        const streamUrl = `/api/evaluations/jobs/${encodeURIComponent(jobId)}/stream`;
         sse = new EventSource(streamUrl, { withCredentials: true });
 
         sse.addEventListener('status', (evt) => {
@@ -145,11 +138,9 @@ async function waitForQueuedEvaluation<T>(
     const pollOnce = async () => {
       if (settled) return;
       try {
-        const headers: Record<string, string> = {};
-        if (jobToken) headers['X-Job-Token'] = jobToken;
         const res = await authorizedFetch(
           `/api/evaluations/jobs/${encodeURIComponent(jobId)}`,
-          { method: 'GET', headers },
+          { method: 'GET' },
         );
         if (!res.ok) return;
         const snap = (await res.json()) as JobStatusPollResponse<T>;
@@ -202,13 +193,6 @@ export async function evaluateWithAi<T>(
   action = 'evaluate',
   options?: EvaluateWithAiOptions,
 ): Promise<AiEvaluationEnvelope<T>> {
-  if (!getStoredAccessToken() && !getStoredRefreshToken()) {
-    return {
-      status: 'error',
-      message: 'Please create an account or sign in to access AI evaluation.',
-    };
-  }
-
   try {
     const res = await authorizedFetch('/api/evaluate', {
       method: 'POST',
@@ -230,7 +214,7 @@ export async function evaluateWithAi<T>(
           queuePosition: queued.queuePosition,
           message: queued.message,
         });
-        return await waitForQueuedEvaluation<T>(queued.jobId, queued.jobToken, options?.onQueueUpdate);
+        return await waitForQueuedEvaluation<T>(queued.jobId, options?.onQueueUpdate);
       }
     }
 
