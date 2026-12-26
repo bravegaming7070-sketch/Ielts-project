@@ -1,7 +1,12 @@
-import nodemailer from 'nodemailer';
 import { isDatabaseConnected } from '../config/database.mjs';
 import { SERVER_CONFIG } from '../config/envConfig.mjs';
 import { SmtpConfigModel } from '../models/db/SmtpConfigModel.mjs';
+import {
+  getQueuedEmailStatus,
+  queueEmail,
+  resolveEffectiveSmtpConfig,
+  verifySmtpConnection,
+} from '../services/emailService.mjs';
 import { requireAdmin } from '../utils/authHelpers.mjs';
 import { readJsonBody, sendJson } from '../utils/httpHelpers.mjs';
 import {
@@ -9,6 +14,7 @@ import {
   encryptSecret,
   isAllowedSmtpHost,
   isValidEmail,
+  isValidSlug,
   stripCrlf,
 } from '../utils/securityHelpers.mjs';
 
@@ -22,30 +28,6 @@ function serializePublicSmtp(cfg, source) {
     fromEmail: cfg.fromEmail || 'noreply@lexiband.local',
     fromName: cfg.fromName || 'LexiBand IELTS Platform',
     source,
-  };
-}
-
-async function resolveEffectiveSmtpConfig() {
-  if (isDatabaseConnected()) {
-    const dbDoc = await SmtpConfigModel.findOne({ configKey: 'default' }).select('+pass').lean();
-    if (dbDoc) {
-      return {
-        config: {
-          host: dbDoc.host || SERVER_CONFIG.smtp.host,
-          port: dbDoc.port || SERVER_CONFIG.smtp.port,
-          secure: typeof dbDoc.secure === 'boolean' ? dbDoc.secure : SERVER_CONFIG.smtp.secure,
-          user: dbDoc.user || SERVER_CONFIG.smtp.user,
-          pass: decryptSecret(dbDoc.pass) || SERVER_CONFIG.smtp.pass,
-          fromEmail: dbDoc.fromEmail || SERVER_CONFIG.smtp.fromEmail,
-          fromName: dbDoc.fromName || SERVER_CONFIG.smtp.fromName,
-        },
-        source: 'database',
-      };
-    }
-  }
-  return {
-    config: { ...SERVER_CONFIG.smtp },
-    source: 'env',
   };
 }
 
@@ -107,7 +89,9 @@ export async function handleUpdateSmtpConfig(req, res, origin) {
   const nextPlainPass =
     typeof body.pass === 'string' && body.pass.trim() !== ''
       ? body.pass.slice(0, 256)
-      : decryptSecret(existingDoc?.pass) || SERVER_CONFIG.smtp.pass;
+      : existingDoc
+        ? decryptSecret(existingDoc.pass)
+        : '';
 
   const encryptedPass = nextPlainPass ? encryptSecret(nextPlainPass) : '';
 
@@ -123,6 +107,7 @@ export async function handleUpdateSmtpConfig(req, res, origin) {
         pass: encryptedPass,
         fromEmail,
         fromName,
+        updatedBy: admin.user.email,
       },
     },
     { upsert: true, returnDocument: 'after' },
@@ -163,6 +148,44 @@ export async function handleTestSmtpConfig(req, res, origin) {
     );
   }
 
+  const testRecipient = stripCrlf(body.testRecipient || '', 254);
+
+  // Sending a test email always runs through the Redis queue using saved smtpconfigs / .env
+  if (testRecipient) {
+    if (!isValidEmail(testRecipient)) {
+      return sendJson(res, 400, { status: 'error', message: 'Invalid test recipient email address.' }, origin);
+    }
+
+    const queued = await queueEmail({
+      to: testRecipient,
+      subject: 'LexiBand SMTP Configuration Verification',
+      text: 'Your LexiBand Redis email queue delivered this message using the configured SMTP transport.',
+      tag: 'admin_test',
+    });
+
+    if (!queued.ok) {
+      return sendJson(
+        res,
+        queued.statusCode || 400,
+        { status: 'error', code: queued.code, message: queued.message },
+        origin,
+      );
+    }
+
+    return sendJson(
+      res,
+      202,
+      {
+        status: 'queued',
+        jobId: queued.jobId,
+        smtpSource: queued.smtpSource,
+        message: `Test email queued for ${testRecipient} (SMTP source: ${queued.smtpSource}).`,
+      },
+      origin,
+    );
+  }
+
+  // Connection handshake test (no email sent) supports unsaved draft validation before saving
   const { config: current } = await resolveEffectiveSmtpConfig();
   const host = stripCrlf(body.host || current.host, 253);
   const port = Math.round(Number(body.port ?? current.port ?? 587));
@@ -172,9 +195,6 @@ export async function handleTestSmtpConfig(req, res, origin) {
     typeof body.pass === 'string' && body.pass.trim() !== ''
       ? body.pass.slice(0, 256)
       : current.pass;
-  const fromEmail = stripCrlf(body.fromEmail || current.fromEmail, 254);
-  const fromName = stripCrlf(body.fromName || current.fromName, 120);
-  const testRecipient = stripCrlf(body.testRecipient || '', 254);
 
   if (!isAllowedSmtpHost(host)) {
     return sendJson(res, 400, { status: 'error', message: 'Invalid or disallowed SMTP hostname.' }, origin);
@@ -182,36 +202,47 @@ export async function handleTestSmtpConfig(req, res, origin) {
   if (!Number.isFinite(port) || port < 1 || port > 65535) {
     return sendJson(res, 400, { status: 'error', message: 'Invalid SMTP port.' }, origin);
   }
-  if (testRecipient && !isValidEmail(testRecipient)) {
-    return sendJson(res, 400, { status: 'error', message: 'Invalid test recipient email address.' }, origin);
-  }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure,
-      auth: user ? { user, pass } : undefined,
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
-    });
-
-    await transporter.verify();
-
-    if (testRecipient) {
-      await transporter.sendMail({
-        from: `"${fromName}" <${fromEmail}>`,
-        to: testRecipient,
-        subject: 'LexiBand SMTP Configuration Verification',
-        text: 'Your LexiBand SMTP mail transport verified successfully.',
-      });
-      return sendJson(res, 200, { status: 'ok', message: `SMTP connected and test email sent to ${testRecipient}.` }, origin);
-    }
-
-    return sendJson(res, 200, { status: 'ok', message: 'SMTP server connection verified successfully.' }, origin);
+    await verifySmtpConnection({ host, port, secure, user, pass });
+    return sendJson(res, 200, { status: 'ok', message: 'SMTP server handshake verified successfully.' }, origin);
   } catch (err) {
     const safeMsg = stripCrlf(err instanceof Error ? err.message : 'SMTP verification failed.', 200);
     return sendJson(res, 400, { status: 'error', message: `SMTP connection failed: ${safeMsg}` }, origin);
   }
+}
+
+export async function handleGetEmailJobStatus(req, res, origin, jobId) {
+  const admin = await requireAdmin(req, res, origin);
+  if (!admin) return;
+
+  if (!isValidSlug(jobId, 80)) {
+    return sendJson(res, 400, { status: 'error', message: 'Invalid email job identifier.' }, origin);
+  }
+
+  const snap = await getQueuedEmailStatus(jobId);
+  if (!snap.available) {
+    return sendJson(
+      res,
+      503,
+      { status: 'error', code: 'EMAIL_QUEUE_UNAVAILABLE', message: 'Redis email queue is offline.' },
+      origin,
+    );
+  }
+  if (!snap.found) {
+    return sendJson(res, 404, { status: 'error', message: 'Email job not found or expired.' }, origin);
+  }
+
+  return sendJson(
+    res,
+    200,
+    {
+      status: snap.status,
+      jobId: snap.jobId,
+      attemptsMade: snap.attemptsMade,
+      ...(snap.result ? { result: snap.result } : {}),
+      ...(snap.message ? { message: snap.message } : {}),
+    },
+    origin,
+  );
 }

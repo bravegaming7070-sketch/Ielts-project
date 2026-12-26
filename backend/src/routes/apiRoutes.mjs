@@ -1,16 +1,21 @@
 import {
+  handleForgotPassword,
   handleGetMe,
+  handleGoogleAuth,
   handleLogin,
   handleLogout,
   handleRefreshToken,
   handleRegister,
+  handleResetPassword,
 } from '../controllers/authController.mjs';
 import {
+  handleGetEmailJobStatus,
   handleGetSmtpConfig,
   handleTestSmtpConfig,
   handleUpdateSmtpConfig,
 } from '../controllers/adminSmtpController.mjs';
 import {
+  handleEmailEvaluationReport,
   handleEvaluateSubmission,
   handleGetEvaluationJobStatus,
   handleHealthCheck,
@@ -63,6 +68,9 @@ export async function routeApiRequest(req, res) {
     if (req.method === 'POST' && url.pathname === '/api/auth/register') {
       return await handleRegister(req, res, origin);
     }
+    if (req.method === 'POST' && url.pathname === '/api/auth/google') {
+      return await handleGoogleAuth(req, res, origin);
+    }
     if (req.method === 'POST' && url.pathname === '/api/auth/refresh') {
       return await handleRefreshToken(req, res, origin);
     }
@@ -72,10 +80,19 @@ export async function routeApiRequest(req, res) {
     if (req.method === 'GET' && url.pathname === '/api/auth/me') {
       return await handleGetMe(req, res, origin);
     }
+    if (req.method === 'POST' && url.pathname === '/api/auth/forgot-password') {
+      return await handleForgotPassword(req, res, origin);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/reset-password') {
+      return await handleResetPassword(req, res, origin);
+    }
 
     // Evaluation & BullMQ Job Tracking (Polling + SSE)
     if (req.method === 'POST' && url.pathname === '/api/evaluate') {
       return await handleEvaluateSubmission(req, res, origin);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/evaluations/email-report') {
+      return await handleEmailEvaluationReport(req, res, origin);
     }
     const streamJobMatch = url.pathname.match(/^\/api\/evaluations\/jobs\/([^/]+)\/stream$/);
     if (req.method === 'GET' && streamJobMatch) {
@@ -163,6 +180,16 @@ export async function routeApiRequest(req, res) {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/smtp/test') {
       return await handleTestSmtpConfig(req, res, origin);
+    }
+    const emailJobMatch = url.pathname.match(/^\/api\/admin\/email\/jobs\/([^/]+)$/);
+    if (req.method === 'GET' && emailJobMatch) {
+      let jobId;
+      try {
+        jobId = decodeURIComponent(emailJobMatch[1]);
+      } catch {
+        return sendJson(res, 400, { status: 'error', message: 'Malformed email job identifier.' }, origin);
+      }
+      return await handleGetEmailJobStatus(req, res, origin, jobId);
     }
 
     // Workspace, Attempts & Flashcards (Authenticated user scoped)

@@ -52,9 +52,23 @@ async function ensureLocalRedisContainerIfNeeded() {
   );
 }
 
-await Promise.all([
+async function isDockerWorkerRunning() {
+  try {
+    const { stdout } = await execFileAsync(
+      'docker',
+      ['inspect', '-f', '{{.State.Running}}', 'lexiband-worker'],
+      { timeout: 2500, windowsHide: true },
+    );
+    return stdout.trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+const [, , dockerWorkerRunning] = await Promise.all([
   ensureLocalMongoNoticeIfNeeded(),
   ensureLocalRedisContainerIfNeeded(),
+  isDockerWorkerRunning(),
 ]);
 
 const apiProc = spawn(process.execPath, [path.join(rootDir, 'backend', 'src', 'server.mjs')], {
@@ -63,15 +77,22 @@ const apiProc = spawn(process.execPath, [path.join(rootDir, 'backend', 'src', 's
   env: { ...process.env, EMBEDDED_WORKER: 'false' },
 });
 
-const workerProc = spawn(
-  process.execPath,
-  [path.join(rootDir, 'backend', 'src', 'workers', 'aiEvaluationWorker.mjs')],
-  {
-    cwd: rootDir,
-    stdio: 'inherit',
-    env: process.env,
-  },
-);
+let workerProc = null;
+if (dockerWorkerRunning && process.env.LOCAL_WORKER !== 'true') {
+  console.log(
+    '[LexiBand Dev] Docker worker "lexiband-worker" is running — skipping local worker process.',
+  );
+} else {
+  workerProc = spawn(
+    process.execPath,
+    [path.join(rootDir, 'backend', 'src', 'workers', 'aiEvaluationWorker.mjs')],
+    {
+      cwd: rootDir,
+      stdio: 'inherit',
+      env: process.env,
+    },
+  );
+}
 
 const viteEntry = path.join(rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
 const viteProc = spawn(process.execPath, [viteEntry], {
@@ -82,7 +103,7 @@ const viteProc = spawn(process.execPath, [viteEntry], {
 
 function shutdown(signal) {
   apiProc.kill(signal);
-  workerProc.kill(signal);
+  workerProc?.kill(signal);
   viteProc.kill(signal);
   process.exit(0);
 }
@@ -92,13 +113,13 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 apiProc.on('exit', (code) => {
   if (code && code !== 0) {
-    workerProc.kill();
+    workerProc?.kill();
     viteProc.kill();
     process.exit(code);
   }
 });
 
-workerProc.on('exit', (code) => {
+workerProc?.on('exit', (code) => {
   if (code && code !== 0) {
     console.warn(`[LexiBand Dev] AI queue worker exited with code ${code}`);
   }
@@ -106,6 +127,6 @@ workerProc.on('exit', (code) => {
 
 viteProc.on('exit', (code) => {
   apiProc.kill();
-  workerProc.kill();
+  workerProc?.kill();
   process.exit(code ?? 0);
 });

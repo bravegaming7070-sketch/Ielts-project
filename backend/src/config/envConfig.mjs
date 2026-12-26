@@ -114,8 +114,19 @@ export const SERVER_CONFIG = {
     jobTtlMs: Math.max(60000, Math.round(parseNumber(process.env.QUEUE_JOB_TTL_MS, 3600000))),
     embeddedWorker: parseBool(process.env.EMBEDDED_WORKER, true),
   },
+  emailQueue: {
+    name: (process.env.EMAIL_QUEUE_NAME || 'lexiband-email').trim(),
+    concurrency: Math.max(1, Math.min(8, Math.round(parseNumber(process.env.EMAIL_QUEUE_CONCURRENCY, 2)))),
+    rateMax: Math.max(1, Math.round(parseNumber(process.env.EMAIL_RATE_MAX, 20))),
+    rateDurationMs: Math.max(1000, Math.round(parseNumber(process.env.EMAIL_RATE_DURATION_MS, 60000))),
+    maxAttempts: Math.max(1, Math.min(5, Math.round(parseNumber(process.env.EMAIL_MAX_ATTEMPTS, 3)))),
+    maxDepth: Math.max(10, Math.round(parseNumber(process.env.EMAIL_QUEUE_MAX_DEPTH, 500))),
+  },
   quota: {
     freeSubmissionsPerTest: Math.max(1, Math.round(parseNumber(process.env.FREE_SUBMISSIONS_PER_TEST, 1))),
+  },
+  firebase: {
+    projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim(),
   },
 };
 

@@ -5,6 +5,10 @@ import { SERVER_CONFIG, getPublicHealthConfig } from './config/envConfig.mjs';
 import { routeApiRequest } from './routes/apiRoutes.mjs';
 import { ensureDatabaseSeeded } from './seed/seedDatabase.mjs';
 import {
+  closeEmailQueueConnections,
+  startEmailWorker,
+} from './services/emailService.mjs';
+import {
   closeQueueConnections,
   ensureRedisHealthy,
 } from './services/evaluationQueueService.mjs';
@@ -61,10 +65,12 @@ if (!dbConnected) {
 
 const redisReady = await ensureRedisHealthy();
 let embeddedWorker = null;
+let embeddedEmailWorker = null;
 let embeddedWorkerRetryTimer = null;
 
 if (redisReady && SERVER_CONFIG.queue.embeddedWorker) {
   embeddedWorker = startEvaluationWorker();
+  embeddedEmailWorker = startEmailWorker();
 } else if (!redisReady && SERVER_CONFIG.queue.embeddedWorker) {
   embeddedWorkerRetryTimer = setInterval(async () => {
     if (embeddedWorker) {
@@ -75,9 +81,10 @@ if (redisReady && SERVER_CONFIG.queue.embeddedWorker) {
     const ready = await ensureRedisHealthy(1000);
     if (ready && !embeddedWorker) {
       embeddedWorker = startEvaluationWorker();
+      embeddedEmailWorker = startEmailWorker();
       clearInterval(embeddedWorkerRetryTimer);
       embeddedWorkerRetryTimer = null;
-      console.log('[LexiBand API] Redis connected — embedded AI evaluation worker started.');
+      console.log('[LexiBand API] Redis connected — embedded AI & Email workers started.');
     }
   }, 10000);
   embeddedWorkerRetryTimer.unref();
@@ -104,6 +111,8 @@ async function shutdown() {
     embeddedWorkerRetryTimer = null;
   }
   if (embeddedWorker) await embeddedWorker.close();
+  if (embeddedEmailWorker) await embeddedEmailWorker.close();
+  await closeEmailQueueConnections();
   await closeQueueConnections();
   server.close();
 }

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { mapFirebaseAuthError, signInWithGooglePopup } from '../models/firebaseAuth';
 import { INITIAL_FLASHCARD_DECKS } from '../models/flashcardsModel';
 import { LISTENING_TESTS, READING_TESTS, SPEAKING_TESTS, WRITING_PROMPTS } from '../models/testsModel';
 import type {
@@ -23,6 +24,7 @@ import {
   deleteTestInDb,
   fetchTestsFromDb,
   fetchWorkspaceFromDb,
+  googleAuthApi,
   loginUserApi,
   logoutUserApi,
   refreshSessionApi,
@@ -52,6 +54,10 @@ interface AppContextValue {
     password: string,
     targetBand: number,
   ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithGoogle: (
+    mode: 'login' | 'register',
+    targetBand?: number,
+  ) => Promise<{ ok: boolean; code?: string; error?: string }>;
   logoutLearner: () => void;
   togglePro: () => void;
 
@@ -343,6 +349,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const loginWithGoogle = async (mode: 'login' | 'register', targetBand?: number) => {
+    try {
+      const idToken = await signInWithGooglePopup();
+      const res = await googleAuthApi(idToken, mode, targetBand);
+      if (res.status !== 'ok' || !res.learner) {
+        return { ok: false, code: res.code, error: res.message || 'Google sign-in failed.' };
+      }
+      lastRotatedAtRef.current = Date.now();
+      if (res.rotateIntervalMs) setRotateIntervalMs(res.rotateIntervalMs);
+      setLearner(res.learner);
+      setAttempts([]);
+      setAuthModalOpen(false);
+      await hydrateAuthenticatedWorkspace();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapFirebaseAuthError(err) };
+    }
+  };
+
   const logoutLearner = () => {
     void logoutUserApi();
     setLearner(null);
@@ -542,6 +567,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isAdmin,
         loginWithPassword,
         registerWithPassword,
+        loginWithGoogle,
         logoutLearner,
         togglePro,
         decks,

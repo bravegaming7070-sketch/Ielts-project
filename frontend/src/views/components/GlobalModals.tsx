@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Check, Plus, Search, Settings, Sparkles, X } from 'lucide-react';
 import { useApp } from '../../controllers/AppController';
+import { forgotPasswordApi, resetPasswordApi } from '../../controllers/workspaceApiClient';
+import { isFirebaseAuthConfigured } from '../../models/firebaseAuth';
 import { TOOL_CATALOG } from '../../models/toolsCatalogModel';
 import { AdminModuleModal } from './AdminModuleModal';
 import { AdminSmtpModal } from './AdminSmtpModal';
@@ -160,6 +162,7 @@ const AuthModal: React.FC = () => {
     isAdmin,
     loginWithPassword,
     registerWithPassword,
+    loginWithGoogle,
     logoutLearner,
     authModalOpen,
     setAuthModalOpen,
@@ -168,18 +171,22 @@ const AuthModal: React.FC = () => {
     setAdminSettingsOpen,
   } = useApp();
 
-  const [mode, setMode] = useState<'login' | 'register'>(authModalMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(authModalMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [resetCode, setResetCode] = useState('');
   const [targetBand, setTargetBand] = useState(7.5);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (authModalOpen) {
       setMode(authModalMode);
       setErrorMsg(null);
+      setInfoMsg(null);
+      setResetCode('');
     }
   }, [authModalOpen, authModalMode]);
 
@@ -188,7 +195,35 @@ const AuthModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setInfoMsg(null);
     setSubmitting(true);
+
+    if (mode === 'forgot') {
+      const res = await forgotPasswordApi(email.trim());
+      setSubmitting(false);
+      if (res.status !== 'ok') {
+        setErrorMsg(res.message || 'Could not queue password reset email.');
+      } else {
+        setInfoMsg(res.message || 'Reset code queued. Check your inbox and enter the code below.');
+        setMode('reset');
+      }
+      return;
+    }
+
+    if (mode === 'reset') {
+      const res = await resetPasswordApi(email.trim(), resetCode.trim(), password);
+      setSubmitting(false);
+      if (res.status !== 'ok') {
+        setErrorMsg(res.message || 'Unable to reset password.');
+      } else {
+        setPassword('');
+        setResetCode('');
+        setInfoMsg(res.message || 'Password updated. Please sign in.');
+        setMode('login');
+      }
+      return;
+    }
+
     const res =
       mode === 'login'
         ? await loginWithPassword(email.trim(), password)
@@ -198,6 +233,23 @@ const AuthModal: React.FC = () => {
       setErrorMsg(res.error || 'Authentication failed.');
     } else {
       setPassword('');
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    if (mode !== 'login' && mode !== 'register') return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setSubmitting(true);
+    const res = await loginWithGoogle(mode, mode === 'register' ? targetBand : undefined);
+    setSubmitting(false);
+    if (!res.ok) {
+      if (res.code === 'ACCOUNT_NOT_FOUND') {
+        setMode('register');
+      } else if (res.code === 'ACCOUNT_EXISTS') {
+        setMode('login');
+      }
+      setErrorMsg(res.error || 'Google authentication failed.');
     }
   };
 
@@ -272,13 +324,38 @@ const AuthModal: React.FC = () => {
             </div>
 
             <h3 style={{ margin: 0, color: 'var(--lb-ink)' }}>
-              {mode === 'login' ? 'Sign In to LexiBand' : 'Create LexiBand Account'}
+              {mode === 'login'
+                ? 'Sign In to LexiBand'
+                : mode === 'register'
+                  ? 'Create LexiBand Account'
+                  : mode === 'forgot'
+                    ? 'Reset Your Password'
+                    : 'Enter Reset Code'}
             </h3>
             <p style={{ margin: 0, color: 'var(--lb-muted)', fontSize: '0.86rem' }}>
               {mode === 'login'
                 ? 'Sign in with your account email and password to sync your sessions.'
-                : 'Create an account to save your band history, target band, and flashcards.'}
+                : mode === 'register'
+                  ? 'Create an account to save your band history, target band, and flashcards.'
+                  : mode === 'forgot'
+                    ? 'Enter your account email and we will queue a reset code via SMTP.'
+                    : 'Enter the reset code from your email and choose a new password.'}
             </p>
+
+            {infoMsg && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--lb-green-wash)',
+                  color: 'var(--lb-green-accent)',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                }}
+              >
+                {infoMsg}
+              </div>
+            )}
 
             {authModalNotice && (
               <div
@@ -321,18 +398,38 @@ const AuthModal: React.FC = () => {
               />
             </label>
 
-            <label style={{ display: 'grid', gap: 6, fontSize: '0.86rem', fontWeight: 700 }}>
-              Password
-              <input
-                type="password"
-                required
-                minLength={mode === 'register' ? 8 : 6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'register' ? 'At least 8 characters with letters & numbers' : '••••••••'}
-                style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1' }}
-              />
-            </label>
+            {mode === 'reset' && (
+              <label style={{ display: 'grid', gap: 6, fontSize: '0.86rem', fontWeight: 700 }}>
+                Reset Code
+                <input
+                  type="text"
+                  required
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value)}
+                  placeholder="8-character code from email"
+                  style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1' }}
+                />
+              </label>
+            )}
+
+            {mode !== 'forgot' && (
+              <label style={{ display: 'grid', gap: 6, fontSize: '0.86rem', fontWeight: 700 }}>
+                {mode === 'reset' ? 'New Password' : 'Password'}
+                <input
+                  type="password"
+                  required
+                  minLength={mode === 'register' || mode === 'reset' ? 8 : 6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    mode === 'register' || mode === 'reset'
+                      ? 'At least 8 characters with letters & numbers'
+                      : '••••••••'
+                  }
+                  style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1' }}
+                />
+              </label>
+            )}
 
             {mode === 'register' && (
               <label style={{ display: 'grid', gap: 6, fontSize: '0.86rem', fontWeight: 700 }}>
@@ -364,8 +461,76 @@ const AuthModal: React.FC = () => {
             )}
 
             <button type="submit" className="lb-btn" disabled={submitting}>
-              {submitting ? 'Authenticating...' : mode === 'login' ? 'Sign In to Account' : 'Create Account'}
+              {submitting
+                ? 'Submitting...'
+                : mode === 'login'
+                  ? 'Sign In to Account'
+                  : mode === 'register'
+                    ? 'Create Account'
+                    : mode === 'forgot'
+                      ? 'Send Reset Code'
+                      : 'Update Password'}
             </button>
+
+            {(mode === 'login' || mode === 'register') && isFirebaseAuthConfigured() && (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--lb-muted)', fontSize: '0.78rem' }}>
+                  <span style={{ flex: 1, height: 1, background: 'var(--lb-line)' }} />
+                  <span>or</span>
+                  <span style={{ flex: 1, height: 1, background: 'var(--lb-line)' }} />
+                </div>
+                <button
+                  type="button"
+                  className="lb-btn lb-btn-light"
+                  disabled={submitting}
+                  onClick={() => void handleGoogleClick()}
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.3 0 6.08-1.09 8.105-2.96l-3.88-3.05c-1.08.72-2.45 1.16-4.225 1.16-3.25 0-6.01-2.19-7-5.15H.99v3.14C3.03 21.19 7.21 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5 14c-.25-.72-.39-1.5-.39-2.3s.14-1.58.39-2.3V6.26H.99A11.98 11.98 0 0 0 0 11.7c0 1.93.46 3.76 1.29 5.44L5 14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.075 1.19 15.295 0 12 0 7.21 0 3.03 2.81.99 6.26L5 9.4c.99-2.96 3.75-4.65 7-4.65Z"
+                    />
+                  </svg>
+                  <span>{mode === 'register' ? 'Sign up with Google' : 'Continue with Google'}</span>
+                </button>
+              </>
+            )}
+
+            {mode === 'login' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('forgot');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                style={{
+                  background: 'none',
+                  border: 0,
+                  padding: 0,
+                  color: 'var(--lb-muted)',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                Forgot password? Reset via email
+              </button>
+            )}
           </form>
         )}
       </div>

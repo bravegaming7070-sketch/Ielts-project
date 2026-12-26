@@ -315,9 +315,9 @@ export async function resolveAuthSession(req, res) {
       }
 
       const user = await LearnerProfileModel.findOne({ email: sessionDoc.learnerEmail }).select('+passwordHash');
-      if (!user || !user.passwordHash) return null;
+      if (!user) return null;
 
-      if (computePasswordFingerprint(user.email, user.passwordHash) !== sessionDoc.passwordFingerprint) {
+      if (computePasswordFingerprint(user.email, user.passwordHash || '') !== sessionDoc.passwordFingerprint) {
         await SessionModel.updateOne({ sessionId: sessionDoc.sessionId }, { $set: { revoked: true } });
         return null;
       }
@@ -357,8 +357,8 @@ export async function resolveAuthSession(req, res) {
     if (sessionDoc.refreshTokenHash !== refreshHash) {
       if (isWithinRefreshGrace(sessionDoc, refreshHash, now)) {
         const user = await LearnerProfileModel.findOne({ email: sessionDoc.learnerEmail }).select('+passwordHash');
-        if (!user || !user.passwordHash) return null;
-        if (computePasswordFingerprint(user.email, user.passwordHash) !== sessionDoc.passwordFingerprint) {
+        if (!user) return null;
+        if (computePasswordFingerprint(user.email, user.passwordHash || '') !== sessionDoc.passwordFingerprint) {
           await SessionModel.updateOne({ sessionId: sessionDoc.sessionId }, { $set: { revoked: true } });
           return null;
         }
@@ -370,7 +370,7 @@ export async function resolveAuthSession(req, res) {
     }
 
     const user = await LearnerProfileModel.findOne({ email: sessionDoc.learnerEmail }).select('+passwordHash');
-    if (!user || !user.passwordHash) return null;
+    if (!user) return null;
 
     const rotatedTokens = await rotateDbSession(sessionDoc, user, req, res);
     if (!rotatedTokens) return null;
@@ -437,4 +437,105 @@ export async function requireAdmin(req, res, origin) {
     return null;
   }
   return resolved;
+}
+
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let cachedFirebaseCerts = { certs: null, expiresAt: 0 };
+
+async function fetchGoogleSecureTokenCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedFirebaseCerts.certs && now < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch(FIREBASE_CERTS_URL, { signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) {
+    throw new Error(`Unable to fetch Firebase public keys (HTTP ${resp.status}).`);
+  }
+  const certs = await resp.json();
+  const cacheHeader = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheHeader.match(/max-age=(\d+)/i);
+  const maxAgeMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 300_000;
+  cachedFirebaseCerts = { certs, expiresAt: now + maxAgeMs };
+  return certs;
+}
+
+/**
+ * Verifies a Firebase ID token using Google's X.509 certificates and Node's native crypto.
+ * Optionally accepts a certMap override for offline unit testing.
+ */
+export async function verifyFirebaseIdToken(idToken, expectedProjectId, certMapOverride = null) {
+  if (!expectedProjectId) {
+    return { valid: false, reason: 'Firebase project ID is not configured on the server.' };
+  }
+  if (!idToken || typeof idToken !== 'string') {
+    return { valid: false, reason: 'Missing Firebase ID token.' };
+  }
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    return { valid: false, reason: 'Malformed Firebase ID token.' };
+  }
+
+  const [headerB64, bodyB64, sigB64] = parts;
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+  } catch {
+    return { valid: false, reason: 'Unreadable Firebase token payload.' };
+  }
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string' || !header.kid) {
+    return { valid: false, reason: 'Unsupported Firebase token algorithm or key ID.' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  if (payload?.aud !== expectedProjectId || payload?.iss !== expectedIssuer) {
+    return { valid: false, reason: 'Firebase token project mismatch.' };
+  }
+  if (typeof payload?.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
+    return { valid: false, reason: 'Invalid Firebase subject.' };
+  }
+  if (typeof payload?.exp !== 'number' || payload.exp <= nowSec) {
+    return { valid: false, reason: 'Firebase session expired. Please sign in with Google again.' };
+  }
+  if (typeof payload?.iat !== 'number' || payload.iat > nowSec + 300) {
+    return { valid: false, reason: 'Invalid Firebase issued-at timestamp.' };
+  }
+  if (typeof payload?.auth_time !== 'number' || payload.auth_time > nowSec + 300) {
+    return { valid: false, reason: 'Invalid Firebase auth_time claim.' };
+  }
+  if (payload?.email_verified !== true || typeof payload?.email !== 'string') {
+    return { valid: false, reason: 'A verified Google email address is required.' };
+  }
+
+  let certPem = certMapOverride?.[header.kid];
+  if (!certPem && !certMapOverride) {
+    let certs = await fetchGoogleSecureTokenCerts(false);
+    certPem = certs?.[header.kid];
+    if (!certPem) {
+      certs = await fetchGoogleSecureTokenCerts(true);
+      certPem = certs?.[header.kid];
+    }
+  }
+  if (!certPem) {
+    return { valid: false, reason: 'Matching Google signing certificate not found.' };
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${bodyB64}`);
+  verifier.end();
+  const signatureOk = verifier.verify(certPem, Buffer.from(sigB64, 'base64url'));
+  if (!signatureOk) {
+    return { valid: false, reason: 'Invalid Firebase token signature.' };
+  }
+
+  return {
+    valid: true,
+    uid: payload.sub,
+    email: normalizeEmail(payload.email),
+    name: typeof payload.name === 'string' ? payload.name.trim() : '',
+  };
 }

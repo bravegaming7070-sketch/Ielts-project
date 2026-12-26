@@ -75,7 +75,10 @@ flowchart LR
 
 ```text
 Ielts-project/
+├── .dockerignore                       # Excludes node_modules, frontend, and .env from worker image
 ├── .env.example                        # Environment variable template
+├── Dockerfile.worker                   # Node 22 Alpine image for AI & email BullMQ worker
+├── docker-compose.yml                  # Persistent Redis (127.0.0.1:6380) + worker containers
 ├── package.json                        # Root scripts & dependencies
 ├── tsconfig.json                       # TypeScript config (frontend/src)
 ├── vite.config.ts                      # Vite config (root=frontend, /api proxy)
@@ -110,6 +113,7 @@ Ielts-project/
 │   │       ├── TestAttemptModel.mjs
 │   │       └── TestCommentModel.mjs
 │   ├── services/
+│   │   ├── emailService.mjs            # SMTP resolver (smtpconfigs -> .env), BullMQ email queue & worker
 │   │   ├── evaluationQueueService.mjs  # BullMQ queue/events, dedup window, server evaluation persistence
 │   │   ├── geminiEvaluatorService.mjs  # Gemini Interactions API client, fallback & JSON repair
 │   │   └── submissionQuotaService.mjs  # Atomic per-test free submission quota claims
@@ -151,7 +155,7 @@ Ielts-project/
 
 - **Node.js** 20+ (uses native `node:http`, `node:crypto`, `crypto.randomUUID()`, ES modules)
 - **MongoDB** 6+ (local service or MongoDB Atlas URI) — required for authentication, saving attempts/flashcards, comments, and admin CRUD
-- **Redis** 6+ (optional; local server or Docker container named `lexiband-redis`) — enables the BullMQ async evaluation queue
+- **Redis** 6+ (optional; start via `docker compose up -d` to run the persistent `lexiband-redis` container on `127.0.0.1:6380`) — enables the BullMQ AI evaluation & email queues
 - **Google Gemini API Key** (optional) — enables live AI evaluation and PDF test extraction; without it, `/api/evaluate` returns `status: "unconfigured"` and the UI uses local rubric scoring
 
 ## Getting Started
@@ -181,7 +185,15 @@ Ielts-project/
    npm run seed:admin
    ```
 
-4. **Start the full development stack**
+4. **Start Redis & Background Worker (Docker Compose)**
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   Runs both `lexiband-redis` (on `127.0.0.1:6380`, `appendonly yes`, `noeviction`, volume `lexiband-redis-data`) and `lexiband-worker` (consuming `lexiband-ai-evaluation` and `lexiband-email`) in the background with `restart: unless-stopped`. Use `DOCKER_MONGODB_URI` in `.env` if connecting to MongoDB Atlas instead of host `27017`. When `lexiband-worker` is running, `npm run dev` automatically skips spawning a duplicate local worker. Check status with `docker compose ps`; view worker logs with `docker compose logs -f worker`; stop with `docker compose down`.
+
+5. **Start the full development stack**
 
    ```bash
    npm run dev
@@ -222,9 +234,9 @@ All variables are loaded from `.env` by `backend/src/config/envConfig.mjs`.
 | **IELTS Calibration** | `IELTS_DEFAULT_VARIANT`, `IELTS_BAND_PRECISION`, `IELTS_STRICT_EXAMINER_MODE`, `IELTS_INCLUDE_FEW_SHOT_EXAMPLES` |
 | **Server & Security** | `API_HOST`, `API_PORT`, `CLIENT_ORIGIN`, `REQUEST_TIMEOUT_MS`, `MAX_PAYLOAD_BYTES`, `NODE_ENV` (enables `Secure` auth cookies when set to `production`) |
 | **MongoDB** | `MONGODB_URI`, `MONGODB_DB_NAME`, `MONGODB_CONNECT_TIMEOUT_MS`, `MONGODB_AUTO_SEED` |
-| **Auth & Admin** | `AUTH_SECRET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_TTL_MS`, `JWT_REFRESH_TTL_MS`, `TOKEN_ROTATE_INTERVAL_MS`, `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD` |
+| **Auth & Admin** | `AUTH_SECRET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_TTL_MS`, `JWT_REFRESH_TTL_MS`, `TOKEN_ROTATE_INTERVAL_MS`, `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`, `VITE_FIREBASE_*` (optional `FIREBASE_PROJECT_ID` override) |
 | **Redis & Queue** | `REDIS_URL`, `QUEUE_NAME`, `QUEUE_CONCURRENCY`, `QUEUE_RATE_MAX`, `QUEUE_RATE_DURATION_MS`, `QUEUE_MAX_ATTEMPTS`, `QUEUE_MAX_DEPTH`, `QUEUE_JOB_TTL_MS`, `EMBEDDED_WORKER` (defaults to `true` in `server.mjs`), `FREE_SUBMISSIONS_PER_TEST` |
-| **SMTP** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME` |
+| **SMTP** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `EMAIL_QUEUE_NAME`, `EMAIL_QUEUE_CONCURRENCY`, `EMAIL_RATE_MAX`, `EMAIL_RATE_DURATION_MS`, `EMAIL_MAX_ATTEMPTS`, `EMAIL_QUEUE_MAX_DEPTH` |
 
 ## API Endpoints
 
@@ -232,11 +244,15 @@ All variables are loaded from `.env` by `backend/src/config/envConfig.mjs`.
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | Returns service health and whether Gemini is configured |
 | `POST` | `/api/auth/register` | Public | Creates a learner account and opens a DB-backed session |
+| `POST` | `/api/auth/google` | Public | Verifies Firebase Google ID token, links/creates user, opens DB session |
 | `POST` | `/api/auth/login` | Public | Authenticates and issues JWT access/refresh tokens + cookies |
 | `POST` | `/api/auth/refresh` | Public (refresh token) | Rotates session token pair in MongoDB |
 | `POST` | `/api/auth/logout` | Public | Revokes active session and clears auth cookies |
+| `POST` | `/api/auth/forgot-password` | Public | Queues an 8-char password reset code via Redis email queue |
+| `POST` | `/api/auth/reset-password` | Public | Verifies reset code, updates password, revokes active sessions |
 | `GET` | `/api/auth/me` | Auth | Returns current authenticated learner (transparently rotates if due) |
 | `POST` | `/api/evaluate` | Auth | Enqueues AI evaluation job (`202`) or runs synchronously if Redis is offline (`200`) |
+| `POST` | `/api/evaluations/email-report` | Auth | Queues saved test/band report email via Redis email queue |
 | `GET` | `/api/evaluations/jobs/:jobId` | Auth (owner) | Polls BullMQ evaluation job status/result |
 | `GET` | `/api/evaluations/jobs/:jobId/stream` | Auth (owner) | SSE stream for evaluation job progress and completion |
 | `GET` | `/api/tests` | Public | Lists all practice tests (MongoDB or `defaultBank.json` fallback) |
@@ -249,7 +265,8 @@ All variables are loaded from `.env` by `backend/src/config/envConfig.mjs`.
 | `DELETE` | `/api/tests/:skill/:testId/comments/:commentId` | Auth (owner/admin) | Deletes a comment |
 | `GET` | `/api/admin/smtp` | Admin | Returns active SMTP configuration (password masked) |
 | `PUT` | `/api/admin/smtp` | Admin | Saves SMTP configuration (password AES-256-GCM encrypted) |
-| `POST` | `/api/admin/smtp/test` | Admin | Verifies SMTP connectivity and optionally sends a test email |
+| `POST` | `/api/admin/smtp/test` | Admin | Verifies SMTP handshake (no recipient) or queues test email (`202`) |
+| `GET` | `/api/admin/email/jobs/:jobId` | Admin | Polls Redis email queue job delivery status or worker error |
 | `GET` | `/api/workspace` | Optional Auth | Returns default decks, plus attempts/custom decks/quota usage when signed in |
 | `PUT` | `/api/learner` | Auth | Updates authenticated learner `name` and `targetBand` |
 | `POST` | `/api/attempts` | Auth | Saves a test attempt (enforces per-test submission quota) |

@@ -13,6 +13,10 @@ import {
   probeRedisConnection,
 } from '../config/redisConfig.mjs';
 import {
+  closeEmailQueueConnections,
+  startEmailWorker,
+} from '../services/emailService.mjs';
+import {
   persistEvaluatedAttempt,
   sanitizeEvaluationEnvelope,
 } from '../services/evaluationQueueService.mjs';
@@ -116,6 +120,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   await connectDatabase();
 
   let worker = null;
+  let emailWorker = null;
   let retryTimer = null;
   let shuttingDown = false;
   let loggedOfflineNotice = false;
@@ -140,8 +145,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     }
 
     worker = startEvaluationWorker();
+    emailWorker = startEmailWorker();
     console.log(
-      `[LexiBand AI Worker] Listening on Redis queue "${SERVER_CONFIG.queue.name}" | concurrency=${SERVER_CONFIG.queue.concurrency} | rate=${SERVER_CONFIG.queue.rateMax}/${SERVER_CONFIG.queue.rateDurationMs}ms | attempts=${SERVER_CONFIG.queue.maxAttempts}`,
+      `[LexiBand Workers] Listening on "${SERVER_CONFIG.queue.name}" & "${SERVER_CONFIG.emailQueue.name}" | concurrency=${SERVER_CONFIG.queue.concurrency}`,
     );
   };
 
@@ -155,6 +161,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       retryTimer = null;
     }
     if (worker) await worker.close();
+    if (emailWorker) await emailWorker.close();
+    await closeEmailQueueConnections();
     if (isDatabaseConnected()) await mongoose.disconnect();
     process.exit(0);
   };

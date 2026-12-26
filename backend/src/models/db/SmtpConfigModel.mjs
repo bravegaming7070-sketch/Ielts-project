@@ -12,7 +12,7 @@ const smtpConfigSchema = new mongoose.Schema(
     fromName: { type: String, default: 'LexiBand IELTS Platform' },
     updatedBy: { type: String, default: '' },
   },
-  { timestamps: true },
+  { timestamps: true, collection: 'smtpconfigs' },
 );
 
 export const SmtpConfigModel =

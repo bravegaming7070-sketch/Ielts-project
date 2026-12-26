@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { CheckCircle2, Loader2, Mic, Pencil, Plus, Sparkles, Square, Volume2 } from 'lucide-react';
+import { CheckCircle2, Loader2, Mail, Mic, Pencil, Plus, Sparkles, Square, Volume2 } from 'lucide-react';
 import { useApp } from '../../controllers/AppController';
+import { emailEvaluationReportApi } from '../../controllers/workspaceApiClient';
 import { ExamSessionTopBar } from '../components/ExamSessionTopBar';
 import { TestCommentsSection } from '../components/TestCommentsSection';
 import type { AiEvaluationEnvelope, SpeakingAiEvaluation } from '../../models/ielts.types';
@@ -27,6 +28,9 @@ export const SpeakingTestPage: React.FC = () => {
   const [selfBand, setSelfBand] = useState(7.0);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [lastAttemptId, setLastAttemptId] = useState<string | null>(null);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailReportMsg, setEmailReportMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [transcriptNote, setTranscriptNote] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiQueueState, setAiQueueState] = useState<QueueProgressUpdate | null>(null);
@@ -42,6 +46,9 @@ export const SpeakingTestPage: React.FC = () => {
     setPart(1);
     setSavedNotice(false);
     setSaveError(null);
+    setLastAttemptId(null);
+    setEmailSending(false);
+    setEmailReportMsg(null);
     setAiEnvelope(null);
     setElapsedSeconds(0);
   }, [test.id]);
@@ -274,6 +281,7 @@ export const SpeakingTestPage: React.FC = () => {
                     return;
                   }
                   setSaveError(null);
+                  setLastAttemptId(saved.id);
                   setSavedNotice(true);
                 }
               }}
@@ -306,11 +314,44 @@ export const SpeakingTestPage: React.FC = () => {
 
           {aiEnvelope?.status === 'ok' && aiEnvelope.evaluation && (
             <div style={{ marginTop: 14, display: 'grid', gap: 12, fontSize: '0.87rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <strong style={{ fontSize: '1.25rem', color: 'var(--lb-green-accent)' }}>
                   AI Examiner Speaking Band: {aiEnvelope.evaluation.overallBand.toFixed(1)}
                 </strong>
+                {savedNotice && lastAttemptId && (
+                  <button
+                    type="button"
+                    className="lb-icon-btn"
+                    disabled={emailSending}
+                    onClick={async () => {
+                      setEmailSending(true);
+                      setEmailReportMsg(null);
+                      const res = await emailEvaluationReportApi(lastAttemptId);
+                      setEmailSending(false);
+                      setEmailReportMsg({
+                        kind: res.status === 'queued' ? 'ok' : 'error',
+                        text: res.message || (res.status === 'queued' ? 'Report email queued.' : 'Could not queue email.'),
+                      });
+                    }}
+                  >
+                    <Mail size={14} /> {emailSending ? 'Queuing...' : 'Email Band Report'}
+                  </button>
+                )}
               </div>
+              {emailReportMsg && (
+                <p
+                  style={{
+                    margin: 0,
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    fontSize: '0.82rem',
+                    background: emailReportMsg.kind === 'ok' ? 'var(--lb-green-wash)' : 'var(--lb-red-wash)',
+                    color: emailReportMsg.kind === 'ok' ? 'var(--lb-green-accent)' : 'var(--lb-red-accent)',
+                  }}
+                >
+                  {emailReportMsg.text}
+                </p>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
                 {[
                   { label: 'Fluency & Coherence', val: aiEnvelope.evaluation.criteria.fluencyScore },

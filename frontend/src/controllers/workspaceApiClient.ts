@@ -52,13 +52,13 @@ export interface SaveAttemptResult {
 
 export interface AuthResponse {
   status: 'ok' | 'error';
-  token?: string;
-  refreshToken?: string;
+  code?: string;
   expiresAt?: string;
   refreshExpiresAt?: string;
   rotateIntervalMs?: number;
   learner?: LearnerProfile;
   message?: string;
+  welcomeEmail?: { status: 'queued' | 'failed'; jobId?: string; smtpSource?: string; code?: string; error?: string };
 }
 
 type SessionUpdateListener = (session: {
@@ -207,6 +207,28 @@ export async function registerUserApi(
   }
 }
 
+export async function googleAuthApi(
+  idToken: string,
+  mode: 'login' | 'register',
+  targetBand?: number,
+): Promise<AuthResponse> {
+  try {
+    const res = await fetch('/api/auth/google', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idToken,
+        mode,
+        ...(mode === 'register' && targetBand !== undefined ? { targetBand } : {}),
+      }),
+    });
+    return (await res.json()) as AuthResponse;
+  } catch {
+    return { status: 'error', message: 'Unable to reach authentication server.' };
+  }
+}
+
 export async function logoutUserApi(): Promise<void> {
   try {
     await fetch('/api/auth/logout', {
@@ -327,15 +349,110 @@ export async function saveSmtpConfigApi(
 
 export async function testSmtpConfigApi(
   payload: Omit<SmtpPublicConfig, 'hasPassword' | 'source'> & { pass?: string; testRecipient?: string },
-): Promise<{ status: 'ok' | 'error'; message?: string }> {
+): Promise<{
+  status: 'ok' | 'queued' | 'error';
+  jobId?: string;
+  smtpSource?: string;
+  code?: string;
+  message?: string;
+}> {
   try {
     const res = await authorizedFetch('/api/admin/smtp/test', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    return (await res.json()) as { status: 'ok' | 'error'; message?: string };
+    return (await res.json()) as {
+      status: 'ok' | 'queued' | 'error';
+      jobId?: string;
+      smtpSource?: string;
+      code?: string;
+      message?: string;
+    };
   } catch {
     return { status: 'error', message: 'Failed to verify SMTP connection.' };
+  }
+}
+
+export async function fetchEmailJobStatusApi(jobId: string): Promise<{
+  status: 'queued' | 'processing' | 'completed' | 'failed' | 'error';
+  jobId?: string;
+  attemptsMade?: number;
+  result?: { smtpSource?: string; sentAt?: string; messageId?: string };
+  message?: string;
+}> {
+  try {
+    const res = await authorizedFetch(`/api/admin/email/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'GET',
+    });
+    return (await res.json()) as {
+      status: 'queued' | 'processing' | 'completed' | 'failed' | 'error';
+      jobId?: string;
+      attemptsMade?: number;
+      result?: { smtpSource?: string; sentAt?: string; messageId?: string };
+      message?: string;
+    };
+  } catch {
+    return { status: 'error', message: 'Failed to check email delivery status.' };
+  }
+}
+
+export async function forgotPasswordApi(email: string): Promise<{
+  status: 'ok' | 'error';
+  code?: string;
+  message?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    return (await res.json()) as { status: 'ok' | 'error'; code?: string; message?: string };
+  } catch {
+    return { status: 'error', message: 'Unable to reach password reset service.' };
+  }
+}
+
+export async function resetPasswordApi(
+  email: string,
+  code: string,
+  newPassword: string,
+): Promise<{ status: 'ok' | 'error'; message?: string }> {
+  try {
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code, newPassword }),
+    });
+    return (await res.json()) as { status: 'ok' | 'error'; message?: string };
+  } catch {
+    return { status: 'error', message: 'Unable to reach password reset service.' };
+  }
+}
+
+export async function emailEvaluationReportApi(attemptId: string): Promise<{
+  status: 'queued' | 'error';
+  jobId?: string;
+  smtpSource?: string;
+  code?: string;
+  message?: string;
+}> {
+  try {
+    const res = await authorizedFetch('/api/evaluations/email-report', {
+      method: 'POST',
+      body: JSON.stringify({ attemptId }),
+    });
+    return (await res.json()) as {
+      status: 'queued' | 'error';
+      jobId?: string;
+      smtpSource?: string;
+      code?: string;
+      message?: string;
+    };
+  } catch {
+    return { status: 'error', message: 'Unable to reach evaluation email service.' };
   }
 }
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Loader2, Pencil, Plus, Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Mail, Pencil, Plus, Sparkles } from 'lucide-react';
 import { useApp } from '../../controllers/AppController';
+import { emailEvaluationReportApi } from '../../controllers/workspaceApiClient';
 import { ExamSessionTopBar } from '../components/ExamSessionTopBar';
 import { TestCommentsSection } from '../components/TestCommentsSection';
 import type { AiEvaluationEnvelope, WritingAiEvaluation } from '../../models/ielts.types';
@@ -29,6 +30,9 @@ export const WritingTestPage: React.FC = () => {
   const [aiEnvelope, setAiEnvelope] = useState<AiEvaluationEnvelope<WritingAiEvaluation> | null>(null);
   const [savedToProgress, setSavedToProgress] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [lastAttemptId, setLastAttemptId] = useState<string | null>(null);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailReportMsg, setEmailReportMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     setEssay('');
@@ -38,6 +42,9 @@ export const WritingTestPage: React.FC = () => {
     setAiEnvelope(null);
     setSavedToProgress(false);
     setSaveError(null);
+    setLastAttemptId(null);
+    setEmailSending(false);
+    setEmailReportMsg(null);
   }, [promptItem.id]);
 
   useEffect(() => {
@@ -116,15 +123,14 @@ export const WritingTestPage: React.FC = () => {
     });
 
     setSavedToProgress(saved.ok);
-    if (!saved.ok) {
-      if (saved.limitReached) {
-        openLimitReachedNotice(saved.message);
-        setSaveError(null);
-      } else {
-        setSaveError(saved.message || 'Could not save your Writing attempt right now.');
-      }
-    } else {
+    if (saved.ok) {
+      setLastAttemptId(saved.id);
       setSaveError(null);
+    } else if (saved.limitReached) {
+      openLimitReachedNotice(saved.message);
+      setSaveError(null);
+    } else {
+      setSaveError(saved.message || 'Could not save your Writing attempt right now.');
     }
   };
 
@@ -411,20 +417,55 @@ export const WritingTestPage: React.FC = () => {
                   )}
                 </div>
 
-                <div style={{ fontSize: '0.82rem', color: 'var(--lb-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ fontSize: '0.82rem', color: 'var(--lb-muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span><strong>Next Focus:</strong> {aiEnvelope.evaluation.nextPracticeFocus}</span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    {savedToProgress ? (
-                      <>
-                        <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to Progress Dashboard.
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle size={14} color="var(--lb-orange-accent)" /> {saveError || 'Not saved to Progress Dashboard.'}
-                      </>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    {savedToProgress && lastAttemptId && (
+                      <button
+                        type="button"
+                        className="lb-icon-btn"
+                        disabled={emailSending}
+                        onClick={async () => {
+                          setEmailSending(true);
+                          setEmailReportMsg(null);
+                          const res = await emailEvaluationReportApi(lastAttemptId);
+                          setEmailSending(false);
+                          setEmailReportMsg({
+                            kind: res.status === 'queued' ? 'ok' : 'error',
+                            text: res.message || (res.status === 'queued' ? 'Report email queued.' : 'Could not queue email.'),
+                          });
+                        }}
+                      >
+                        <Mail size={14} /> {emailSending ? 'Queuing...' : 'Email Band Report'}
+                      </button>
                     )}
-                  </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      {savedToProgress ? (
+                        <>
+                          <CheckCircle2 size={14} color="var(--lb-green-accent)" /> Saved to Progress Dashboard.
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle size={14} color="var(--lb-orange-accent)" /> {saveError || 'Not saved to Progress Dashboard.'}
+                        </>
+                      )}
+                    </span>
+                  </div>
                 </div>
+                {emailReportMsg && (
+                  <p
+                    style={{
+                      margin: 0,
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      fontSize: '0.82rem',
+                      background: emailReportMsg.kind === 'ok' ? 'var(--lb-green-wash)' : 'var(--lb-red-wash)',
+                      color: emailReportMsg.kind === 'ok' ? 'var(--lb-green-accent)' : 'var(--lb-red-accent)',
+                    }}
+                  >
+                    {emailReportMsg.text}
+                  </p>
+                )}
               </div>
             ) : (
               evaluation && (

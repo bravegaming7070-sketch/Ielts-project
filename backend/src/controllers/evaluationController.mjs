@@ -1,4 +1,7 @@
+import { ensureDatabaseReady } from '../config/database.mjs';
 import { SERVER_CONFIG, getPublicHealthConfig } from '../config/envConfig.mjs';
+import { TestAttemptModel } from '../models/db/TestAttemptModel.mjs';
+import { queueEmail } from '../services/emailService.mjs';
 import {
   enqueueEvaluationJob,
   ensureRedisHealthy,
@@ -372,4 +375,103 @@ export async function handleStreamEvaluationJob(req, res, origin, jobId) {
   });
 
   req.on('close', cleanup);
+}
+
+export async function handleEmailEvaluationReport(req, res, origin) {
+  const rl = consumeRateLimit(req, 'ai:email-report', 10, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return sendJson(
+      res,
+      429,
+      { status: 'error', message: 'Too many report email requests. Please wait briefly.' },
+      origin,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
+
+  const resolved = await requireAuth(req, res, origin);
+  if (!resolved) return;
+
+  if (!(await ensureDatabaseReady())) {
+    return sendJson(res, 503, { status: 'error', message: 'Database connection is unavailable.' }, origin);
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(
+      res,
+      err?.statusCode === 413 ? 413 : 400,
+      { status: 'error', message: 'Invalid report request payload.' },
+      origin,
+    );
+  }
+
+  const attemptId = isValidSlug(body.attemptId, 100) ? body.attemptId : '';
+  if (!attemptId) {
+    return sendJson(res, 400, { status: 'error', message: 'Valid attemptId is required.' }, origin);
+  }
+
+  const attempt = await TestAttemptModel.findOne({
+    attemptId,
+    learnerEmail: resolved.user.email,
+  }).lean();
+
+  if (!attempt) {
+    return sendJson(res, 404, { status: 'error', message: 'Saved evaluation attempt not found.' }, origin);
+  }
+
+  const evalData = attempt.aiEvaluation && typeof attempt.aiEvaluation === 'object' ? attempt.aiEvaluation : null;
+  const lines = [
+    `Hi ${resolved.user.name},`,
+    '',
+    `Here is your LexiBand IELTS ${String(attempt.skill).toUpperCase()} Report:`,
+    `Test: ${attempt.title}`,
+    `Estimated Band: ${Number(attempt.bandScore || 0).toFixed(1)}`,
+  ];
+  if (typeof attempt.rawScore === 'number' && typeof attempt.totalQuestions === 'number') {
+    lines.push(`Objective Score: ${attempt.rawScore} / ${attempt.totalQuestions}`);
+  }
+  if (evalData?.examinerSummary || evalData?.examinerOverview) {
+    lines.push('', 'Examiner Summary:', String(evalData.examinerSummary || evalData.examinerOverview));
+  }
+  if (Array.isArray(evalData?.strengths) && evalData.strengths.length > 0) {
+    lines.push('', 'Strengths:', ...evalData.strengths.map((s) => `- ${s}`));
+  }
+  if (Array.isArray(evalData?.improvements) && evalData.improvements.length > 0) {
+    lines.push('', 'How to Raise Your Band:', ...evalData.improvements.map((i) => `- ${i}`));
+  }
+  if (evalData?.nextPracticeFocus) {
+    lines.push('', `Next Focus: ${evalData.nextPracticeFocus}`);
+  }
+  lines.push('', '— LexiBand IELTS Platform');
+
+  const queued = await queueEmail({
+    to: resolved.user.email,
+    subject: `LexiBand ${attempt.skill.toUpperCase()} Band Report — ${attempt.title} (Band ${Number(attempt.bandScore || 0).toFixed(1)})`,
+    text: lines.join('\n'),
+    tag: 'band_report',
+  });
+
+  if (!queued.ok) {
+    return sendJson(
+      res,
+      queued.statusCode || 503,
+      { status: 'error', code: queued.code, message: queued.message },
+      origin,
+    );
+  }
+
+  return sendJson(
+    res,
+    202,
+    {
+      status: 'queued',
+      jobId: queued.jobId,
+      smtpSource: queued.smtpSource,
+      message: `Band report email queued for ${resolved.user.email}.`,
+    },
+    origin,
+  );
 }
